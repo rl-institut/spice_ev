@@ -2,6 +2,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import pytest
+import warnings
 
 from spice_ev import oemof_objective, scenario
 
@@ -79,6 +80,76 @@ def get_two_gc_scenario(n_days=1, soc=0.9, desired_soc=0.5):
     }
 
 
+def get_battery_scenario(base_load=20, peak_load=60):
+    # one GC (MV) with a load peak 12:00-13:00 and an empty stationary battery:
+    # shaving the peak costs battery losses (about 230 €/a for 40 kW with default prices)
+    def t(hour):
+        return f"2020-01-01T{hour:02d}:00:00+01:00"
+    return {
+        "scenario": {"start_time": t(0), "interval": 15, "n_intervals": 96},
+        "components": {
+            "grid_connectors": {"GC1": {
+                "max_power": 200, "voltage_level": "MV", "cost": {"type": "fixed", "value": 0.3}}},
+            "batteries": {"BAT1": {
+                "parent": "GC1", "capacity": 100, "soc": 0, "efficiency": 0.95,
+                "charging_curve": [[0, 50], [1, 50]]}},
+        },
+        "events": {
+            "fixed_load": {"load_GC1": {
+                "start_time": t(0), "step_duration_s": 3600, "grid_connector_id": "GC1",
+                "values": [base_load] * 12 + [peak_load] + [base_load] * 11}},
+            "grid_operator_signals": [],
+            "vehicle_events": [],
+        },
+    }
+
+
+class TestOemofSolphPeakPower:
+    def run(self, tmp_path, weights, options=None, method="fixed_wo_plw", **scenario_args):
+        # returns peak of grid supply
+        pytest.importorskip("oemof.solph")
+        objective = deepcopy(TEMPLATE)
+        objective["electricity_costs_method"]["value"] = method
+        for entry, weight in weights.items():
+            objective[entry]["weight"] = weight
+        s = scenario.Scenario(get_battery_scenario(**scenario_args), tmp_path)
+        s.run("oemof_solph", dict({
+            "oemof_objective": write_objective(tmp_path, objective),
+            "cost_parameters_file": PRICE_SHEET_PATH,
+        }, **(options or dict())))
+        assert s.step_i == s.n_intervals
+        return max(s.totalLoad["GC1"])
+
+    def test_higher_per_kw_rate_lowers_peak(self, tmp_path):
+        # fallback peak cost only: shaving does not pay off
+        peak = self.run(tmp_path, {"capacity_charge": 0, "grid_connection": 0})
+        assert peak == pytest.approx(60, abs=0.1)
+        # capacity charge: battery shaves the peak
+        peak = self.run(tmp_path, {"capacity_charge": 1, "grid_connection": 0})
+        assert peak < 25
+
+    def test_fallback_only_without_per_kw_terms(self, tmp_path):
+        options = {"PEAK_POWER_COST": 1000}
+        # grid connection (3.17 €/kW·a) is active: fallback ignored, shaving does not pay off
+        peak = self.run(tmp_path, {"capacity_charge": 0, "grid_connection": 1}, options)
+        assert peak == pytest.approx(60, abs=0.1)
+        # no per-kW term: high fallback peak cost applies
+        peak = self.run(tmp_path, {"capacity_charge": 0, "grid_connection": 0}, options)
+        assert peak < 25
+
+    def test_low_utilization_time_warning(self, tmp_path):
+        # no peak shaving (fallback only): 122640 kWh/a / 60 kW = 2044 h/a
+        weights = {"capacity_charge": 0, "grid_connection": 0}
+        with pytest.warns(UserWarning, match="GC1.*utilization time 2044 h/a"):
+            self.run(tmp_path, weights, base_load=12)
+        # no warning with peak load windows or high utilization time (3163 h/a)
+        for method, base_load in [("fixed_w_plw", 12), ("fixed_wo_plw", 20)]:
+            with warnings.catch_warnings(record=True) as record:
+                warnings.simplefilter("always")
+                self.run(tmp_path, weights, method=method, base_load=base_load)
+            assert not any("utilization time" in str(w.message) for w in record)
+
+
 class TestOemofSolphObjective:
     def run(self, tmp_path, objective, options=None, **scenario_args):
         pytest.importorskip("oemof.solph")
@@ -109,8 +180,9 @@ class TestOemofSolphObjective:
     def test_desired_soc_reached_despite_high_costs(self, tmp_path):
         # long simulation, high per-kW costs: penalty must still dominate
         n_days = 7
-        self.run(tmp_path, TEMPLATE, {"PEAK_POWER_COST": 1000},
-                 n_days=n_days, soc=0.5, desired_soc=0.8)
+        objective = deepcopy(TEMPLATE)
+        objective["capacity_charge"]["weight"] = 20
+        self.run(tmp_path, objective, n_days=n_days, soc=0.5, desired_soc=0.8)
         socs = self.scenario.socs
         # SoC at departures from GC_A (6:00), GC_B (12:00) and GC_A (estimated, 23:00)
         for step in [24, 48, 92]:
@@ -189,25 +261,45 @@ class TestOemofSolphV2G:
 
 
 class TestGetGcRates:
+    WEIGHTS = {"energy_charges": 1, "capacity_charge": 1, "grid_connection": 1}
+
+    def get_rates(self, price_sheet, operator, voltage_level, energy, weights=None):
+        return oemof_objective.get_gc_rates(
+            price_sheet, "GC1", operator, voltage_level, energy,
+            self.WEIGHTS if weights is None else weights)
+
     # expected net energy prices from test price sheet in ct/kWh: commodity + procurement 7.7
     # + levies 1.237 + concession fee 1.32 + electricity tax 2.05 (no VAT)
+    # grid connection in €/kW·a: capex_gc_per_kW / 50 + capex_transformer_per_kW · (1/20 + 0.02)
     def test_rlm_by_voltage_level(self):
         price_sheet = load_price_sheet()
-        for voltage_level, price in [("MV", 14.627), ("LV", 16.337)]:
-            rates = oemof_objective.get_gc_rates(
-                price_sheet, "GC1", "default_grid_operator", voltage_level, 2e5, 1)
+        for voltage_level, price, capacity_charge, grid_connection in [
+                ("MV", 14.627, 70.14, 3.166),
+                ("LV", 16.337, 64.33, 0.4828),
+                ("HV/MV", 13.067, 101.52, 7.6103)]:
+            rates = self.get_rates(price_sheet, "default_grid_operator", voltage_level, 2e5)
             assert rates["fee_type"] == "RLM"
             assert rates["energy_price"] == pytest.approx(price / 100)
+            assert rates["capacity_charge"] == pytest.approx(capacity_charge)
+            assert rates["grid_connection"] == pytest.approx(grid_connection)
 
     def test_slp_below_annual_energy_limit(self):
-        rates = oemof_objective.get_gc_rates(
-            load_price_sheet(), "GC1", "default_grid_operator", "LV", 1e5, 1)
+        rates = self.get_rates(load_price_sheet(), "default_grid_operator", "LV", 1e5)
         assert rates["fee_type"] == "SLP"
         assert rates["energy_price"] == pytest.approx(0.19787)
+        # no capacity charge for SLP, grid connection still depends on peak
+        assert rates["capacity_charge"] == 0
+        assert rates["grid_connection"] == pytest.approx(0.4828)
+
+    def test_weight_zero_rates_not_needed(self):
+        rates = self.get_rates(
+            load_price_sheet(), "default_grid_operator", "MV", 2e5, {"energy_charges": 1})
+        assert rates["capacity_charge"] == 0
+        assert rates["grid_connection"] == 0
 
     def test_fallbacks(self):
         with pytest.warns(UserWarning, match="MV"):
-            rates = oemof_objective.get_gc_rates(load_price_sheet(), "GC1", None, None, 2e5, 1)
+            rates = self.get_rates(load_price_sheet(), None, None, 2e5)
         assert rates["grid_operator"] == "default_grid_operator"
         assert rates["voltage_level"] == "MV"
         assert rates["energy_price"] == pytest.approx(0.14627)
@@ -217,19 +309,33 @@ class TestGetGcRates:
         for operator, voltage_level, missing in [
                 ("unknown_operator", "MV", "unknown_operator"),
                 ("default_grid_operator", "XV", "XV")]:
-            with pytest.raises(Exception, match=f"GC1.*{missing}"):
-                oemof_objective.get_gc_rates(price_sheet, "GC1", operator, voltage_level, 2e5, 1)
+            for entry in self.WEIGHTS:
+                with pytest.raises(Exception, match=f"GC1.*{missing}"):
+                    self.get_rates(price_sheet, operator, voltage_level, 2e5, {entry: 1})
             # weight 0: rate not needed
-            rates = oemof_objective.get_gc_rates(
-                price_sheet, "GC1", operator, voltage_level, 2e5, 0)
+            rates = self.get_rates(price_sheet, operator, voltage_level, 2e5, dict())
             assert rates["energy_price"] == 0
+            # SLP: capacity charge not needed
+            rates = self.get_rates(
+                price_sheet, operator, voltage_level, 1e3, {"capacity_charge": 1})
+            assert rates["capacity_charge"] == 0
         # other missing entries: clear message
         del price_sheet["default_grid_operator"]["concession_fee"]
         with pytest.raises(Exception, match="GC1.*default_grid_operator.*concession_fee"):
-            oemof_objective.get_gc_rates(price_sheet, "GC1", "default_grid_operator", "MV", 2e5, 1)
-        # SLP does not depend on voltage level
+            self.get_rates(price_sheet, "default_grid_operator", "MV", 2e5)
+        # SLP energy price and capacity charge do not depend on voltage level
         price_sheet = load_price_sheet()
-        oemof_objective.get_gc_rates(price_sheet, "GC1", "default_grid_operator", "XV", 1e3, 1)
+        self.get_rates(price_sheet, "default_grid_operator", "XV", 1e3,
+                       {"energy_charges": 1, "capacity_charge": 1})
+
+    def test_missing_gc_section_aborts_if_weighted(self):
+        price_sheet = load_price_sheet()
+        del price_sheet["default_grid_operator"]["gc"]
+        with pytest.raises(Exception, match="GC1.*default_grid_operator.*gc"):
+            self.get_rates(price_sheet, "default_grid_operator", "MV", 2e5)
+        rates = self.get_rates(price_sheet, "default_grid_operator", "MV", 2e5,
+                               {"energy_charges": 1, "capacity_charge": 1})
+        assert rates["grid_connection"] == 0
 
 
 class TestReadObjective:

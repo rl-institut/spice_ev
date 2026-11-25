@@ -21,9 +21,8 @@ ENTRIES = {
 }
 
 
-def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply_pa,
-                 energy_weight):
-    """ Get billing type and net energy price of a grid connector from the cost parameter file.
+def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply_pa, weights):
+    """ Get billing type and net cost rates of a grid connector from the cost parameter file.
 
     RLM always uses the rates for high utilization time (>= 2500 h/a).
 
@@ -37,10 +36,11 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
     :type voltage_level: str
     :param energy_supply_pa: estimated energy supply from the grid per year in kWh
     :type energy_supply_pa: float
-    :param energy_weight: weight of energy charges (0: price not needed)
-    :type energy_weight: float
+    :param weights: weight per cost component (missing or 0: rate not needed, set to 0)
+    :type weights: dict
     :raises Exception: if a needed rate is missing in the cost parameter file
-    :return: grid_operator, voltage_level, fee_type (RLM/SLP) and energy_price in €/kWh
+    :return: grid_operator, voltage_level, fee_type (RLM/SLP), energy_price in €/kWh,
+        capacity_charge and grid_connection in €/kW·a (unweighted)
     :rtype: dict
     """
     if grid_operator is None:
@@ -49,38 +49,58 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
         warnings.warn(f"oemof_objective: GC {gc_id} has no voltage level, using MV")
         voltage_level = "MV"
     rates = {"grid_operator": grid_operator, "voltage_level": voltage_level,
-             "fee_type": None, "energy_price": 0}
+             "fee_type": None, "energy_price": 0, "capacity_charge": 0, "grid_connection": 0}
+    # billing type from annual energy, utilization time always >= 2500 h/a
+    fee_type = "SLP" if energy_supply_pa <= costs.MAX_ENERGY_SUPPLY_PER_YEAR_SLP else "RLM"
+    rates["fee_type"] = fee_type
+    # needed rates (capacity charge: RLM only, SLP basic charge does not depend on the peak)
+    active = {entry for entry, weight in weights.items() if weight > 0}
+    if fee_type == "SLP":
+        active.discard("capacity_charge")
     operator_sheet = price_sheet.get(grid_operator)
     if operator_sheet is None:
-        if energy_weight > 0:
+        if active:
             raise Exception(f"oemof_objective: GC {gc_id}: grid operator {grid_operator} "
                             f"missing in cost parameter file")
         return rates
 
-    # billing type from annual energy, utilization time always >= 2500 h/a
-    fee_type = "SLP" if energy_supply_pa <= costs.MAX_ENERGY_SUPPLY_PER_YEAR_SLP else "RLM"
-    rates["fee_type"] = fee_type
-    if energy_weight == 0:
-        return rates
-    try:
-        commodity_charge = costs.find_prices(
-            operator_sheet, fee_type, voltage_level,
-            costs.UTILIZATION_TIME_PER_YEAR_EC, energy_supply_pa)[0]
-        # net energy price in ct/kWh: no VAT
-        levies = operator_sheet["levies"]
-        energy_price = (
-            operator_sheet["power_procurement"]["charge"]
-            + commodity_charge
-            + levies["EEG_levy"] + levies["chp_levy"] + levies["individual_charge_levy"]
-            + levies["offshore_levy"] + levies["interruptible_loads_levy"]
-            + operator_sheet["concession_fee"]["charge"]
-            + operator_sheet["taxes"]["tax_on_electricity"])
-    except KeyError as e:
-        raise Exception(
-            f"oemof_objective: GC {gc_id}: energy charges for {fee_type}, grid operator "
+    def missing_entry(component, e):
+        return (
+            f"oemof_objective: GC {gc_id}: {component} for {fee_type}, grid operator "
             f"{grid_operator}, voltage level {voltage_level}: entry {e} missing in cost "
-            f"parameter file") from e
-    rates["energy_price"] = energy_price / 100  # ct -> €
+            f"parameter file")
+
+    if active & {"energy_charges", "capacity_charge"}:
+        try:
+            commodity_charge, capacity_charge, _ = costs.find_prices(
+                operator_sheet, fee_type, voltage_level,
+                costs.UTILIZATION_TIME_PER_YEAR_EC, energy_supply_pa)
+            # net energy price in ct/kWh: no VAT
+            levies = operator_sheet["levies"]
+            energy_price = (
+                operator_sheet["power_procurement"]["charge"]
+                + commodity_charge
+                + levies["EEG_levy"] + levies["chp_levy"] + levies["individual_charge_levy"]
+                + levies["offshore_levy"] + levies["interruptible_loads_levy"]
+                + operator_sheet["concession_fee"]["charge"]
+                + operator_sheet["taxes"]["tax_on_electricity"])
+        except KeyError as e:
+            raise Exception(missing_entry("energy and capacity charges", e)) from e
+        if "energy_charges" in active:
+            rates["energy_price"] = energy_price / 100  # ct -> €
+        if "capacity_charge" in active:
+            rates["capacity_charge"] = capacity_charge
+
+    # power dependent grid connection and transformer capex per year, transformer maintenance
+    if "grid_connection" in active:
+        try:
+            gc = operator_sheet["gc"]
+            rates["grid_connection"] = (
+                gc[voltage_level]["capex_gc_per_kW"] / gc["lifetime_gc"]
+                + gc[voltage_level]["capex_transformer_per_kW"] * (
+                    1 / gc["lifetime_transformer"] + gc["c_maint_transformer_per_year"]))
+        except KeyError as e:
+            raise Exception(missing_entry("grid connection", e)) from e
     return rates
 
 

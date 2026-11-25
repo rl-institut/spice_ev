@@ -3,11 +3,13 @@ from datetime import timedelta
 import json
 import logging
 from time import perf_counter
+import warnings
 
 import oemof.solph as solph
 import pandas as pd
 import pyomo.environ as po
 
+from spice_ev import costs
 from spice_ev.events import FixedLoad, GridOperatorSignal, LocalEnergyGeneration
 from spice_ev.oemof_objective import get_gc_rates, read_objective
 from spice_ev.strategy import Strategy
@@ -316,17 +318,32 @@ class OemofSolph(Strategy):
                 + sum(s.iloc[:-1].sum() for s in info["fixed_load"].values()) / self.ts_per_hour
                 - sum(s.iloc[:-1].sum() for s in info["generation"].values()) / self.ts_per_hour)
             gc = self.world_state.grid_connectors[gc_id]
-            weight = settings["energy_charges"]["weight"]
+            weights = {entry: settings[entry]["weight"] for entry in [
+                "energy_charges", "capacity_charge", "grid_connection"]}
+            energy_weight = weights["energy_charges"]
             rates = get_gc_rates(
                 price_sheet, gc_id, gc.grid_operator, gc.voltage_level,
-                energy_sim * annual_factor, weight)
-            info["cost"] = rates["energy_price"] * annual_factor * weight
+                energy_sim * annual_factor, weights)
+            info["cost"] = rates["energy_price"] * annual_factor * energy_weight
+            info["fee_type"] = rates["fee_type"]
+            # cost of GC peak (€/kW·a, annual rates: no annual factor), fallback if no such term
+            info["peak_cost"] = (
+                rates["capacity_charge"] * weights["capacity_charge"]
+                + rates["grid_connection"] * weights["grid_connection"])
+            peak_cost_info = (
+                f"capacity charge {rates['capacity_charge']:.2f} €/kW·a "
+                f"(weight {weights['capacity_charge']}), "
+                f"grid connection {rates['grid_connection']:.2f} €/kW·a "
+                f"(weight {weights['grid_connection']})")
+            if info["peak_cost"] == 0:
+                info["peak_cost"] = self.PEAK_POWER_COST
+                peak_cost_info = f"fallback peak power cost {self.PEAK_POWER_COST} €/kW·a"
             logging.info(
                 f"oemof: GC {gc_id}: method {settings['electricity_costs_method']['value']}, "
                 f"grid operator {rates['grid_operator']}, voltage level {rates['voltage_level']}, "
                 f"{rates['fee_type']} (estimated {energy_sim * annual_factor:.0f} kWh/a), "
                 f"energy price {rates['energy_price']:.4f} €/kWh net, "
-                f"weight {weight}, annual factor {annual_factor:.2f}")
+                f"weight {energy_weight}, annual factor {annual_factor:.2f}, {peak_cost_info}")
 
         # split into independent energy systems: GCs are coupled only by vehicles visiting
         # several of them (union-find over GC IDs)
@@ -369,9 +386,10 @@ class OemofSolph(Strategy):
             t_group = perf_counter()
             # technical terms fitting the objective in €/a (per group)
             energy_costs = [gc_update[gc_id]["cost"] for gc_id in group["gcs"]]
-            # per-kW terms: only fallback peak cost so far, 1 kWh in one step = ts_per_hour kW
+            # 1 kWh in one step = ts_per_hour kW of peak
             penalty = max(self.DESIRED_SOC_PENALTY, self.DESIRED_SOC_PENALTY_FACTOR * max(
-                cost + self.PEAK_POWER_COST * self.ts_per_hour for cost in energy_costs))
+                gc_update[gc_id]["cost"] + gc_update[gc_id]["peak_cost"] * self.ts_per_hour
+                for gc_id in group["gcs"]))
             # all energy free: relative to 1 €/kWh
             positive_costs = [cost for cost in energy_costs if cost > 0]
             aux_flow_cost = self.AUX_FLOW_COST_FACTOR * (
@@ -558,7 +576,7 @@ class OemofSolph(Strategy):
                     model.objective.expr
                     + penalty * sum(
                         model.desired_soc_shortfall[i] for i in range(len(desired_socs)))
-                    + self.PEAK_POWER_COST * sum(model.gc_peak[gc_id] for gc_id in gcs))
+                    + sum(gc_update[gc_id]["peak_cost"] * model.gc_peak[gc_id] for gc_id in gcs))
                 model.del_component("objective")
                 model.objective = po.Objective(sense=po.minimize, expr=objective)
                 t_solve_start = perf_counter()
@@ -581,6 +599,21 @@ class OemofSolph(Strategy):
             for battery_model, values in results["storage_content"].items():
                 battery_type, b_id, capacity = storage_info[battery_model]
                 self.batteries[battery_type][b_id] = list(values / capacity)[1:]
+
+            # RLM rates assume utilization time >= 2500 h/a, cost calculation may differ
+            for gc_id in gcs:
+                method = gc_settings[gc_id]["electricity_costs_method"]["value"]
+                if gc_update[gc_id]["fee_type"] != "RLM" or not method.endswith("wo_plw"):
+                    continue
+                supply = [po.value(model.flow[gc_sources[gc_id], gcs[gc_id], t])
+                          for t in model.TIMESTEPS]
+                peak = max(supply)
+                energy_pa = sum(supply) / self.ts_per_hour * annual_factor
+                if peak > self.EPS and energy_pa / peak < costs.UTILIZATION_TIME_PER_YEAR_EC:
+                    warnings.warn(
+                        f"oemof: GC {gc_id}: utilization time {energy_pa / peak:.0f} h/a below "
+                        f"{costs.UTILIZATION_TIME_PER_YEAR_EC} h/a, optimized with rates for "
+                        f"higher utilization time")
             logging.debug(
                 f"oemof: GC(s) {group['gcs']} with {len(group['vehicles'])} vehicles "
                 f"solved in {perf_counter() - t_group:.1f} s")
