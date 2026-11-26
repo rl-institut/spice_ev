@@ -11,7 +11,7 @@ import pyomo.environ as po
 
 from spice_ev import costs
 from spice_ev.events import FixedLoad, GridOperatorSignal, LocalEnergyGeneration
-from spice_ev.oemof_objective import get_gc_rates, read_objective
+from spice_ev.oemof_objective import get_gc_rates, get_objective_rates, read_objective
 from spice_ev.strategy import Strategy
 
 
@@ -47,6 +47,8 @@ class OemofSolph(Strategy):
                 raise NotImplementedError(
                     f"oemof_objective: GC {gc_id}: electricity_costs_method "
                     f"{settings['electricity_costs_method']['value']} not supported yet")
+        # capex rates (grid connection, storage sizing) per GC, computed by SimBA
+        capex_rates = get_objective_rates(kwargs.get("oemof_objective_rates"), gc_settings)
         # cost parameter file: -cp in SpiceEV, cost_parameters_path in SimBA
         price_sheet_path = kwargs.get("cost_parameters_file") or kwargs.get(
             "cost_parameters_path")
@@ -324,16 +326,17 @@ class OemofSolph(Strategy):
             rates = get_gc_rates(
                 price_sheet, gc_id, gc.grid_operator, gc.voltage_level,
                 energy_sim * annual_factor, weights)
+            grid_connection_rate = capex_rates[gc_id]["grid_connection"]
             info["cost"] = rates["energy_price"] * annual_factor * energy_weight
             info["fee_type"] = rates["fee_type"]
             # cost of GC peak (€/kW·a, annual rates: no annual factor), fallback if no such term
             info["peak_cost"] = (
                 rates["capacity_charge"] * weights["capacity_charge"]
-                + rates["grid_connection"] * weights["grid_connection"])
+                + grid_connection_rate * weights["grid_connection"])
             peak_cost_info = (
                 f"capacity charge {rates['capacity_charge']:.2f} €/kW·a "
                 f"(weight {weights['capacity_charge']}), "
-                f"grid connection {rates['grid_connection']:.2f} €/kW·a "
+                f"grid connection {grid_connection_rate:.2f} €/kW·a "
                 f"(weight {weights['grid_connection']})")
             if info["peak_cost"] == 0:
                 info["peak_cost"] = self.PEAK_POWER_COST

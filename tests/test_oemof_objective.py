@@ -13,11 +13,9 @@ TEMPLATE = {
     "electricity_costs_method": {"value": "fixed_wo_plw", "info": "description"},
     "energy_charges": {"weight": 1, "info": "description"},
     "capacity_charge": {"weight": 1},
-    "grid_connection": {"weight": 1},
+    "grid_connection": {"weight": 0},
     "feed_in_remuneration": {"weight": 1},
-    "stationary_storage_sizing": {
-        "optimize_capacity": False, "weight": 1,
-        "min_capacity_kWh": 0, "max_capacity_kWh": None},
+    "stationary_storage_sizing": {"weight": 0, "min_capacity_kWh": 0, "max_capacity_kWh": None},
     "stationary_storage_balanced": {"value": True},
 }
 
@@ -128,8 +126,20 @@ class TestOemofSolphPeakPower:
         peak = self.run(tmp_path, {"capacity_charge": 1, "grid_connection": 0})
         assert peak < 25
 
+    def test_grid_connection_rate_from_option_lowers_peak(self, tmp_path):
+        weights = {"capacity_charge": 0, "grid_connection": 1}
+        # low rate: shaving does not pay off
+        peak = self.run(tmp_path, weights, {"oemof_objective_rates": {
+            "GC1": {"grid_connection": 3.166}}})
+        assert peak == pytest.approx(60, abs=0.1)
+        # high rate: battery shaves the peak
+        peak = self.run(tmp_path, weights, {"oemof_objective_rates": {
+            "GC1": {"grid_connection": 100}}})
+        assert peak < 25
+
     def test_fallback_only_without_per_kw_terms(self, tmp_path):
-        options = {"PEAK_POWER_COST": 1000}
+        options = {"PEAK_POWER_COST": 1000, "oemof_objective_rates": {
+            "GC1": {"grid_connection": 3.166}}}
         # grid connection (3.17 €/kW·a) is active: fallback ignored, shaving does not pay off
         peak = self.run(tmp_path, {"capacity_charge": 0, "grid_connection": 1}, options)
         assert peak == pytest.approx(60, abs=0.1)
@@ -148,6 +158,67 @@ class TestOemofSolphPeakPower:
                 warnings.simplefilter("always")
                 self.run(tmp_path, weights, method=method, base_load=base_load)
             assert not any("utilization time" in str(w.message) for w in record)
+
+
+class TestObjectiveRates:
+    def run(self, tmp_path, weights, rates=None):
+        pytest.importorskip("oemof.solph")
+        objective = deepcopy(TEMPLATE)
+        for entry, weight in weights.items():
+            objective[entry]["weight"] = weight
+        options = {
+            "oemof_objective": write_objective(tmp_path, objective),
+            "cost_parameters_file": PRICE_SHEET_PATH,
+        }
+        if rates is not None:
+            options["oemof_objective_rates"] = rates
+        s = scenario.Scenario(get_battery_scenario(), tmp_path)
+        s.run("oemof_solph", options)
+        assert s.step_i == s.n_intervals
+        return max(s.totalLoad["GC1"])
+
+    @pytest.mark.parametrize("entry", ["grid_connection", "stationary_storage_sizing"])
+    def test_missing_rate_aborts_only_if_weighted(self, tmp_path, entry):
+        for rates in [None, {"GC1": dict()}]:
+            with pytest.raises(Exception) as e:
+                self.run(tmp_path, {entry: 1}, rates)
+            msg = str(e.value)
+            # GC, component and both possible causes
+            for part in ["GC1", entry, "cost_params.json", "oemof_objective_rates"]:
+                assert part in msg
+        # weight 0: no rate needed
+        self.run(tmp_path, {entry: 0})
+
+    def test_rates_of_inactive_components_ignored(self, tmp_path):
+        rates = {"GC1": {"grid_connection": 1e4, "stationary_storage_sizing": 1e4}}
+        peak = self.run(tmp_path, {"capacity_charge": 0, "grid_connection": 0}, rates)
+        assert peak == pytest.approx(60, abs=0.1)
+
+    @pytest.mark.parametrize("rates", [
+        {"GC1": {"grid_connection": -1}},
+        {"GC1": {"stationary_storage_sizing": "25"}},
+        {"GC1": {"grid_connection": None}},
+        {"GC1": 3.166},
+        [3.166],
+    ])
+    def test_invalid_rates_abort(self, tmp_path, rates):
+        with pytest.raises(ValueError, match="oemof_objective_rates"):
+            self.run(tmp_path, {"grid_connection": 1}, rates)
+
+    def test_unknown_entries_warn(self, tmp_path):
+        rates = {"GC1": {"grid_connection": 3.166, "grid_conection": 1}, "GC_X": dict()}
+        with pytest.warns(UserWarning) as record:
+            self.run(tmp_path, {"grid_connection": 1}, rates)
+        msg = " ".join(str(w.message) for w in record)
+        assert "GC_X" in msg
+        assert "grid_conection" in msg
+
+    def test_rates_logged_per_gc(self, tmp_path, caplog):
+        caplog.set_level("INFO")
+        self.run(tmp_path, {"grid_connection": 1, "stationary_storage_sizing": 0},
+                 {"GC1": {"grid_connection": 3.166, "stationary_storage_sizing": 0.07}})
+        messages = [r.getMessage() for r in caplog.records if "oemof_objective_rates" in r.message]
+        assert any("GC1" in m and "3.17" in m and "0.07" in m for m in messages)
 
 
 class TestOemofSolphObjective:
@@ -261,7 +332,7 @@ class TestOemofSolphV2G:
 
 
 class TestGetGcRates:
-    WEIGHTS = {"energy_charges": 1, "capacity_charge": 1, "grid_connection": 1}
+    WEIGHTS = {"energy_charges": 1, "capacity_charge": 1}
 
     def get_rates(self, price_sheet, operator, voltage_level, energy, weights=None):
         return oemof_objective.get_gc_rates(
@@ -270,32 +341,28 @@ class TestGetGcRates:
 
     # expected net energy prices from test price sheet in ct/kWh: commodity + procurement 7.7
     # + levies 1.237 + concession fee 1.32 + electricity tax 2.05 (no VAT)
-    # grid connection in €/kW·a: capex_gc_per_kW / 50 + capex_transformer_per_kW · (1/20 + 0.02)
     def test_rlm_by_voltage_level(self):
         price_sheet = load_price_sheet()
-        for voltage_level, price, capacity_charge, grid_connection in [
-                ("MV", 14.627, 70.14, 3.166),
-                ("LV", 16.337, 64.33, 0.4828),
-                ("HV/MV", 13.067, 101.52, 7.6103)]:
+        for voltage_level, price, capacity_charge in [
+                ("MV", 14.627, 70.14),
+                ("LV", 16.337, 64.33),
+                ("HV/MV", 13.067, 101.52)]:
             rates = self.get_rates(price_sheet, "default_grid_operator", voltage_level, 2e5)
             assert rates["fee_type"] == "RLM"
             assert rates["energy_price"] == pytest.approx(price / 100)
             assert rates["capacity_charge"] == pytest.approx(capacity_charge)
-            assert rates["grid_connection"] == pytest.approx(grid_connection)
 
     def test_slp_below_annual_energy_limit(self):
         rates = self.get_rates(load_price_sheet(), "default_grid_operator", "LV", 1e5)
         assert rates["fee_type"] == "SLP"
         assert rates["energy_price"] == pytest.approx(0.19787)
-        # no capacity charge for SLP, grid connection still depends on peak
+        # no capacity charge for SLP
         assert rates["capacity_charge"] == 0
-        assert rates["grid_connection"] == pytest.approx(0.4828)
 
     def test_weight_zero_rates_not_needed(self):
         rates = self.get_rates(
             load_price_sheet(), "default_grid_operator", "MV", 2e5, {"energy_charges": 1})
         assert rates["capacity_charge"] == 0
-        assert rates["grid_connection"] == 0
 
     def test_fallbacks(self):
         with pytest.warns(UserWarning, match="MV"):
@@ -328,15 +395,6 @@ class TestGetGcRates:
         self.get_rates(price_sheet, "default_grid_operator", "XV", 1e3,
                        {"energy_charges": 1, "capacity_charge": 1})
 
-    def test_missing_gc_section_aborts_if_weighted(self):
-        price_sheet = load_price_sheet()
-        del price_sheet["default_grid_operator"]["gc"]
-        with pytest.raises(Exception, match="GC1.*default_grid_operator.*gc"):
-            self.get_rates(price_sheet, "default_grid_operator", "MV", 2e5)
-        rates = self.get_rates(price_sheet, "default_grid_operator", "MV", 2e5,
-                               {"energy_charges": 1, "capacity_charge": 1})
-        assert rates["grid_connection"] == 0
-
 
 class TestReadObjective:
     def test_missing_file_aborts(self, tmp_path):
@@ -351,24 +409,49 @@ class TestReadObjective:
 
     def test_missing_entries_abort_and_are_listed(self, tmp_path):
         objective = deepcopy(TEMPLATE)
-        del objective["grid_connection"]
-        del objective["stationary_storage_sizing"]["max_capacity_kWh"]
+        del objective["capacity_charge"]
+        del objective["stationary_storage_balanced"]["value"]
         del objective["electricity_costs_method"]["value"]
         path = write_objective(tmp_path, objective)
         with pytest.raises(Exception) as e:
             oemof_objective.read_objective(path, ["GC1"])
         msg = str(e.value)
-        assert "grid_connection" in msg
-        assert "stationary_storage_sizing.max_capacity_kWh" in msg
+        assert "capacity_charge" in msg
+        assert "stationary_storage_balanced.value" in msg
         assert "electricity_costs_method.value" in msg
         # gc_overrides is optional, info is optional
         assert "gc_overrides" not in msg
         assert "info" not in msg
 
+    def test_capex_entries_optional(self, tmp_path):
+        objective = deepcopy(TEMPLATE)
+        del objective["grid_connection"]
+        del objective["stationary_storage_sizing"]
+        objective["gc_overrides"] = [{"gcs": ["GC2"], "grid_connection": {"weight": 2},
+                                      "stationary_storage_sizing": {"weight": 1}}]
+        settings = oemof_objective.read_objective(
+            write_objective(tmp_path, objective), ["GC1", "GC2"])
+        # missing entry: off, no capacity limits
+        assert settings["GC1"]["grid_connection"] == {"weight": 0}
+        assert settings["GC1"]["stationary_storage_sizing"] == {
+            "weight": 0, "min_capacity_kWh": 0, "max_capacity_kWh": None}
+        # can be switched on per GC
+        assert settings["GC2"]["grid_connection"] == {"weight": 2}
+        assert settings["GC2"]["stationary_storage_sizing"] == {
+            "weight": 1, "min_capacity_kWh": 0, "max_capacity_kWh": None}
+        # missing field: default
+        objective = deepcopy(TEMPLATE)
+        objective["stationary_storage_sizing"] = {"weight": 1}
+        settings = oemof_objective.read_objective(write_objective(tmp_path, objective), ["GC1"])
+        assert settings["GC1"]["stationary_storage_sizing"] == {
+            "weight": 1, "min_capacity_kWh": 0, "max_capacity_kWh": None}
+
     def test_unknown_entries_warn(self, tmp_path):
         objective = deepcopy(TEMPLATE)
         objective["grid_conection"] = {"weight": 1}
         objective["energy_charges"]["wieght"] = 2
+        # storage sizing is switched by its weight
+        objective["stationary_storage_sizing"]["optimize_capacity"] = True
         objective["gc_overrides"] = [
             {"gcs": ["GC1"], "capacity_chrge": {"weight": 0}},
             {"gcs": ["GC1"], "capacity_charge": {"weigth": 0}},
@@ -378,14 +461,14 @@ class TestReadObjective:
             oemof_objective.read_objective(path, ["GC1"])
         msg = " ".join(str(w.message) for w in record)
         for unknown in ["grid_conection", "energy_charges.wieght", "capacity_chrge",
-                        "capacity_charge.weigth"]:
+                        "capacity_charge.weigth", "stationary_storage_sizing.optimize_capacity"]:
             assert unknown in msg
 
     def test_gc_overrides(self, tmp_path, caplog):
         objective = deepcopy(TEMPLATE)
         objective["gc_overrides"] = [
             {"gcs": ["A", "C"], "stationary_storage_sizing": {
-                "optimize_capacity": True, "max_capacity_kWh": 5000}},
+                "weight": 1, "max_capacity_kWh": 5000}},
             {"gcs": ["C", "X"], "electricity_costs_method": {"value": "fixed_w_plw"},
              "stationary_storage_sizing": {"max_capacity_kWh": 100}},
         ]
@@ -396,17 +479,14 @@ class TestReadObjective:
         assert set(settings) == {"A", "B", "C"}
         # B: global settings
         assert settings["B"]["stationary_storage_sizing"] == {
-            "optimize_capacity": False, "weight": 1,
-            "min_capacity_kWh": 0, "max_capacity_kWh": None}
-        # A: partial override, weight stays global
+            "weight": 0, "min_capacity_kWh": 0, "max_capacity_kWh": None}
+        # A: partial override, min_capacity_kWh stays global
         assert settings["A"]["stationary_storage_sizing"] == {
-            "optimize_capacity": True, "weight": 1,
-            "min_capacity_kWh": 0, "max_capacity_kWh": 5000}
+            "weight": 1, "min_capacity_kWh": 0, "max_capacity_kWh": 5000}
         assert settings["A"]["electricity_costs_method"]["value"] == "fixed_wo_plw"
         # C: both rules, later rule wins on same field
         assert settings["C"]["stationary_storage_sizing"] == {
-            "optimize_capacity": True, "weight": 1,
-            "min_capacity_kWh": 0, "max_capacity_kWh": 100}
+            "weight": 1, "min_capacity_kWh": 0, "max_capacity_kWh": 100}
         assert settings["C"]["electricity_costs_method"]["value"] == "fixed_w_plw"
         # effective settings logged per GC
         for gc_id in "ABC":
@@ -424,7 +504,7 @@ class TestReadObjective:
         ("electricity_costs_method", "value", "fixed"),
         ("energy_charges", "weight", -1),
         ("capacity_charge", "weight", "1"),
-        ("stationary_storage_sizing", "optimize_capacity", "yes"),
+        ("stationary_storage_sizing", "weight", -1),
         ("stationary_storage_sizing", "min_capacity_kWh", -5),
         ("stationary_storage_sizing", "max_capacity_kWh", -5),
         ("stationary_storage_balanced", "value", 1),

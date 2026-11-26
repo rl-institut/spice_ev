@@ -15,9 +15,15 @@ ENTRIES = {
     "capacity_charge": ["weight"],
     "grid_connection": ["weight"],
     "feed_in_remuneration": ["weight"],
-    "stationary_storage_sizing": [
-        "optimize_capacity", "weight", "min_capacity_kWh", "max_capacity_kWh"],
+    "stationary_storage_sizing": ["weight", "min_capacity_kWh", "max_capacity_kWh"],
     "stationary_storage_balanced": ["value"],
+}
+# units of capex rates from strategy option oemof_objective_rates (computed by SimBA)
+CAPEX_UNITS = {"grid_connection": "€/kW·a", "stationary_storage_sizing": "€/kWh·a"}
+# optional capex entries (need rates from strategy option oemof_objective_rates), default: off
+OPTIONAL_ENTRIES = {
+    "grid_connection": {"weight": 0},
+    "stationary_storage_sizing": {"weight": 0, "min_capacity_kWh": 0, "max_capacity_kWh": None},
 }
 
 
@@ -36,11 +42,12 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
     :type voltage_level: str
     :param energy_supply_pa: estimated energy supply from the grid per year in kWh
     :type energy_supply_pa: float
-    :param weights: weight per cost component (missing or 0: rate not needed, set to 0)
+    :param weights: weight of energy_charges and capacity_charge (missing or 0: rate not
+        needed, set to 0)
     :type weights: dict
     :raises Exception: if a needed rate is missing in the cost parameter file
     :return: grid_operator, voltage_level, fee_type (RLM/SLP), energy_price in €/kWh,
-        capacity_charge and grid_connection in €/kW·a (unweighted)
+        capacity_charge in €/kW·a (unweighted)
     :rtype: dict
     """
     if grid_operator is None:
@@ -49,7 +56,7 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
         warnings.warn(f"oemof_objective: GC {gc_id} has no voltage level, using MV")
         voltage_level = "MV"
     rates = {"grid_operator": grid_operator, "voltage_level": voltage_level,
-             "fee_type": None, "energy_price": 0, "capacity_charge": 0, "grid_connection": 0}
+             "fee_type": None, "energy_price": 0, "capacity_charge": 0}
     # billing type from annual energy, utilization time always >= 2500 h/a
     fee_type = "SLP" if energy_supply_pa <= costs.MAX_ENERGY_SUPPLY_PER_YEAR_SLP else "RLM"
     rates["fee_type"] = fee_type
@@ -63,12 +70,6 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
             raise Exception(f"oemof_objective: GC {gc_id}: grid operator {grid_operator} "
                             f"missing in cost parameter file")
         return rates
-
-    def missing_entry(component, e):
-        return (
-            f"oemof_objective: GC {gc_id}: {component} for {fee_type}, grid operator "
-            f"{grid_operator}, voltage level {voltage_level}: entry {e} missing in cost "
-            f"parameter file")
 
     if active & {"energy_charges", "capacity_charge"}:
         try:
@@ -85,22 +86,68 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
                 + operator_sheet["concession_fee"]["charge"]
                 + operator_sheet["taxes"]["tax_on_electricity"])
         except KeyError as e:
-            raise Exception(missing_entry("energy and capacity charges", e)) from e
+            raise Exception(
+                f"oemof_objective: GC {gc_id}: energy and capacity charges for {fee_type}, "
+                f"grid operator {grid_operator}, voltage level {voltage_level}: entry {e} "
+                f"missing in cost parameter file") from e
         if "energy_charges" in active:
             rates["energy_price"] = energy_price / 100  # ct -> €
         if "capacity_charge" in active:
             rates["capacity_charge"] = capacity_charge
+    return rates
 
-    # power dependent grid connection and transformer capex per year, transformer maintenance
-    if "grid_connection" in active:
-        try:
-            gc = operator_sheet["gc"]
-            rates["grid_connection"] = (
-                gc[voltage_level]["capex_gc_per_kW"] / gc["lifetime_gc"]
-                + gc[voltage_level]["capex_transformer_per_kW"] * (
-                    1 / gc["lifetime_transformer"] + gc["c_maint_transformer_per_year"]))
-        except KeyError as e:
-            raise Exception(missing_entry("grid connection", e)) from e
+
+def get_objective_rates(objective_rates, gc_settings):
+    """ Check strategy option oemof_objective_rates, get capex rates of active components per GC.
+
+    :param objective_rates: strategy option oemof_objective_rates (None: not given)
+    :type objective_rates: dict
+    :param gc_settings: effective objective settings per grid connector ID
+    :type gc_settings: dict
+    :raises ValueError: if the option or a rate is invalid
+    :raises Exception: if a rate is missing for a component with weight > 0
+    :return: unweighted rate per GC and capex entry (inactive component: 0)
+    :rtype: dict
+    """
+    objective_rates = dict() if objective_rates is None else objective_rates
+    if not isinstance(objective_rates, dict):
+        raise ValueError("oemof_objective_rates must be an object {GC ID: {entry: rate}}")
+    # light check of the option: values >= 0, unknown GC IDs and entries warn
+    for gc_id, gc_rates in objective_rates.items():
+        if not isinstance(gc_rates, dict):
+            raise ValueError(f"oemof_objective_rates: GC {gc_id} must be an object")
+        for entry, rate in gc_rates.items():
+            if entry not in CAPEX_UNITS:
+                warnings.warn(f"oemof_objective_rates: GC {gc_id}: unknown entry {entry} ignored")
+            elif not (isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate >= 0):
+                raise ValueError(
+                    f"oemof_objective_rates: GC {gc_id}: invalid value {rate} for {entry}")
+    unknown = [gc_id for gc_id in objective_rates if gc_id not in gc_settings]
+    if unknown:
+        warnings.warn(f"oemof_objective_rates: GC(s) {unknown} not in scenario")
+
+    rates = dict()
+    for gc_id, settings in gc_settings.items():
+        gc_rates = objective_rates.get(gc_id, dict())
+        rates[gc_id] = dict()
+        info = []
+        for entry, unit in CAPEX_UNITS.items():
+            weight = settings[entry]["weight"]
+            rate = gc_rates.get(entry)
+            info.append(f"{entry} {'not given' if rate is None else f'{rate:.2f} {unit}'} "
+                        f"(weight {weight})")
+            if weight == 0:
+                # inactive: rate ignored
+                rates[gc_id][entry] = 0
+                continue
+            if rate is None:
+                raise Exception(
+                    f"oemof_objective: GC {gc_id}: {entry} has weight {weight}, but strategy "
+                    f"option oemof_objective_rates has no rate for this GC. Called from SimBA: "
+                    f"rate not computable from cost_params.json (see SimBA log). Direct SpiceEV "
+                    f"call: set oemof_objective_rates or set the weight to 0")
+            rates[gc_id][entry] = rate
+        logging.info(f"oemof_objective_rates: GC {gc_id}: {', '.join(info)}")
     return rates
 
 
@@ -123,9 +170,11 @@ def read_objective(path, gc_ids):
     with open(path) as f:
         objective = json.load(f)
 
-    # all entries except gc_overrides are required
+    # all entries except gc_overrides and capex entries are required
     missing = []
     for entry, fields in ENTRIES.items():
+        if entry in OPTIONAL_ENTRIES:
+            continue
         if entry not in objective:
             missing.append(entry)
             continue
@@ -156,7 +205,7 @@ def read_objective(path, gc_ids):
                 is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
                 if field == "value" and entry == "electricity_costs_method":
                     valid = value in ELECTRICITY_COSTS_METHODS
-                elif field in ["value", "optimize_capacity"]:
+                elif field == "value":
                     valid = isinstance(value, bool)
                 elif field == "max_capacity_kWh":
                     valid = value is None or (is_number and value >= 0)
@@ -171,6 +220,9 @@ def read_objective(path, gc_ids):
 
     settings = check_entries(
         {k: v for k, v in objective.items() if k != "gc_overrides"}, "top level")
+    # missing capex entries or fields: defaults (also base for gc_overrides)
+    for entry, defaults in OPTIONAL_ENTRIES.items():
+        settings[entry] = dict(defaults, **settings.get(entry, dict()))
     overrides = []
     for i, rule in enumerate(objective.get("gc_overrides", [])):
         location = f"gc_overrides[{i}]"
