@@ -160,6 +160,93 @@ class TestOemofSolphPeakPower:
             assert not any("utilization time" in str(w.message) for w in record)
 
 
+def get_vehicle_scenario():
+    # one GC (MV) with constant load and a vehicle that may charge 80 kWh any time of the day
+    def t(hour):
+        return f"2020-01-01T{hour:02d}:00:00+01:00"
+    return {
+        "scenario": {"start_time": t(0), "interval": 15, "n_intervals": 96},
+        "components": {
+            "grid_connectors": {"GC1": {
+                "max_power": 200, "voltage_level": "MV", "cost": {"type": "fixed", "value": 0.3}}},
+            "charging_stations": {"CS1": {"max_power": 50, "min_power": 0, "parent": "GC1"}},
+            "vehicle_types": {"bus": {
+                "name": "bus", "capacity": 100, "mileage": 100,
+                "charging_curve": [[0, 50], [1, 50]], "min_charging_power": 0, "v2g": False}},
+            "vehicles": {"bus_0": {
+                "vehicle_type": "bus", "soc": 0.1, "desired_soc": 0.9,
+                "connected_charging_station": "CS1", "estimated_time_of_departure": t(23)}},
+        },
+        "events": {
+            "fixed_load": {"load_GC1": {
+                "start_time": t(0), "step_duration_s": 3600, "grid_connector_id": "GC1",
+                "values": [20] * 24}},
+            "grid_operator_signals": [],
+            "vehicle_events": [
+                {"signal_time": t(23), "start_time": t(23), "vehicle_id": "bus_0",
+                 "event_type": "departure", "update": {}}],
+        },
+    }
+
+
+# peak load windows 08:00-12:00 and 16:00-20:00 (time steps 32-47 and 64-79)
+TIME_WINDOWS = {"default_grid_operator": {
+    "winter": {"start": "2020-01-01", "end": "2020-02-28",
+               "windows": {"MV": [["08:00", "12:00"], ["16:00", "20:00"]]}},
+    "summer": {"start": "2020-03-01", "end": "2020-12-31", "windows": dict()}}}
+IN_WINDOWS = [32 <= i < 48 or 64 <= i < 80 for i in range(96)]
+
+
+class TestOemofSolphPeakLoadWindows:
+    def run(self, tmp_path, method="fixed_w_plw", time_windows=TIME_WINDOWS, capacity_weight=1):
+        # returns peak of grid supply inside and outside of windows
+        pytest.importorskip("oemof.solph")
+        objective = deepcopy(TEMPLATE)
+        objective["electricity_costs_method"]["value"] = method
+        objective["capacity_charge"]["weight"] = capacity_weight
+        options = {
+            "oemof_objective": write_objective(tmp_path, objective),
+            "cost_parameters_file": PRICE_SHEET_PATH,
+        }
+        if time_windows is not None:
+            path = tmp_path / "time_windows.json"
+            with open(path, "w") as f:
+                json.dump(time_windows, f)
+            options["time_windows"] = path
+        s = scenario.Scenario(get_vehicle_scenario(), tmp_path)
+        s.run("oemof_solph", options)
+        assert s.step_i == s.n_intervals
+        assert s.strat.world_state.vehicles["bus_0"].battery.soc == pytest.approx(0.9, abs=1e-3)
+        load = s.totalLoad["GC1"]
+        return (max(p for p, w in zip(load, IN_WINDOWS) if w),
+                max(p for p, w in zip(load, IN_WINDOWS) if not w))
+
+    def test_charging_shifts_out_of_windows(self, tmp_path):
+        # with windows: no charging inside windows, peak inside lower than outside
+        peak_in, peak_out = self.run(tmp_path)
+        assert peak_in == pytest.approx(20, abs=0.1)
+        assert peak_out > peak_in + 1
+        # without windows: charging spread over the whole standing time
+        peak_in, peak_out = self.run(tmp_path, method="fixed_wo_plw")
+        assert peak_in > 21
+        assert peak_in == pytest.approx(peak_out, abs=0.1)
+
+    def test_missing_time_windows_file_aborts(self, tmp_path):
+        with pytest.raises(Exception, match="GC1.*time windows file"):
+            self.run(tmp_path, time_windows=None)
+        # capacity charge inactive: no time windows needed
+        self.run(tmp_path, time_windows=None, capacity_weight=0)
+
+    @pytest.mark.parametrize("time_windows, missing", [
+        ({"other_operator": TIME_WINDOWS["default_grid_operator"]}, "grid operator"),
+        ({"default_grid_operator": {"winter": {
+            "start": "2020-01-01", "end": "2020-12-31", "windows": {"LV": []}}}},
+         "voltage level MV")])
+    def test_missing_entry_in_time_windows_aborts(self, tmp_path, time_windows, missing):
+        with pytest.raises(Exception, match=f"GC1.*{missing}.*time windows file"):
+            self.run(tmp_path, time_windows=time_windows)
+
+
 class TestObjectiveRates:
     def run(self, tmp_path, weights, rates=None):
         pytest.importorskip("oemof.solph")

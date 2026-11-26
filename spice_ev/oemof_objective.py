@@ -4,7 +4,7 @@ import logging
 from pathlib import Path
 import warnings
 
-from spice_ev import costs
+from spice_ev import costs, util
 
 ELECTRICITY_COSTS_METHODS = ["fixed_wo_plw", "fixed_w_plw", "variable_wo_plw", "variable_w_plw"]
 
@@ -95,6 +95,36 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
         if "capacity_charge" in active:
             rates["capacity_charge"] = capacity_charge
     return rates
+
+
+def get_window_steps(time_windows, gc_id, grid_operator, voltage_level, times):
+    """ Mark time steps inside the peak load windows of a grid connector.
+
+    :param time_windows: parsed time windows (grid operator -> season -> start, end, windows)
+    :type time_windows: dict
+    :param gc_id: grid connector ID (for messages)
+    :type gc_id: str
+    :param grid_operator: grid operator of grid connector
+    :type grid_operator: str
+    :param voltage_level: voltage level of grid connector
+    :type voltage_level: str
+    :param times: start time of each time step
+    :type times: iterable
+    :raises Exception: if grid operator or voltage level is missing in the time windows
+    :return: True for time steps inside the peak load windows
+    :rtype: list
+    """
+    operator_windows = time_windows.get(grid_operator)
+    if operator_windows is None:
+        raise Exception(f"oemof_objective: GC {gc_id}: grid operator {grid_operator} missing in "
+                        f"time windows file (needed for peak load windows)")
+    # seasons may have no windows, but the voltage level must appear in at least one season
+    if not any(voltage_level in season.get("windows", dict())
+               for season in operator_windows.values()):
+        raise Exception(f"oemof_objective: GC {gc_id}: voltage level {voltage_level} missing for "
+                        f"grid operator {grid_operator} in time windows file (needed for peak "
+                        f"load windows)")
+    return [util.datetime_within_time_window(t, operator_windows, voltage_level) for t in times]
 
 
 def get_objective_rates(objective_rates, gc_settings):

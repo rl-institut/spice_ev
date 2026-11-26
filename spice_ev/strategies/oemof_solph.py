@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import timedelta
 import json
 import logging
+from pathlib import Path
 from time import perf_counter
 import warnings
 
@@ -9,9 +10,10 @@ import oemof.solph as solph
 import pandas as pd
 import pyomo.environ as po
 
-from spice_ev import costs
+from spice_ev import costs, util
 from spice_ev.events import FixedLoad, GridOperatorSignal, LocalEnergyGeneration
-from spice_ev.oemof_objective import get_gc_rates, get_objective_rates, read_objective
+from spice_ev.oemof_objective import (
+    get_gc_rates, get_objective_rates, get_window_steps, read_objective)
 from spice_ev.strategy import Strategy
 
 
@@ -313,8 +315,11 @@ class OemofSolph(Strategy):
         # energy costs per GC: billing type from estimated annual energy, rates from cost file,
         # annualized and weighted (objective in €/a)
         annual_factor = timedelta(days=365) / (n_intervals * self.interval)
+        # peak load windows: path from strategy option, parsed only if needed
+        time_windows = kwargs.get("time_windows")
         for gc_id, info in gc_update.items():
             settings = gc_settings[gc_id]
+            method = settings["electricity_costs_method"]["value"]
             energy_sim = (
                 charged_energy[gc_id]
                 + sum(s.iloc[:-1].sum() for s in info["fixed_load"].values()) / self.ts_per_hour
@@ -329,20 +334,40 @@ class OemofSolph(Strategy):
             grid_connection_rate = capex_rates[gc_id]["grid_connection"]
             info["cost"] = rates["energy_price"] * annual_factor * energy_weight
             info["fee_type"] = rates["fee_type"]
-            # cost of GC peak (€/kW·a, annual rates: no annual factor), fallback if no such term
-            info["peak_cost"] = (
-                rates["capacity_charge"] * weights["capacity_charge"]
-                + grid_connection_rate * weights["grid_connection"])
+            capacity_cost = rates["capacity_charge"] * weights["capacity_charge"]
+            # peak load windows: capacity charge only on peak inside windows (True per step)
+            info["window_steps"] = None
+            window_info = ""
+            if method.endswith("_w_plw") and capacity_cost > 0:
+                if type(time_windows) is not dict:
+                    if time_windows is None or not Path(time_windows).is_file():
+                        raise Exception(
+                            f"oemof_objective: GC {gc_id}: {method} with capacity_charge needs a "
+                            f"time windows file (strategy option time_windows), not found: "
+                            f"{time_windows}")
+                    # parse once (sets self.time_windows, replaces year if not in file)
+                    util.parse_time_windows(self, time_windows, start_time, check_gc=False)
+                    time_windows = self.time_windows
+                info["window_steps"] = get_window_steps(
+                    time_windows, gc_id, rates["grid_operator"], rates["voltage_level"],
+                    time_index[:-1])
+                window_info = (f" on peak in peak load windows "
+                               f"({sum(info['window_steps'])} of {n_intervals} time steps)")
+            # cost of GC peaks (€/kW·a, annual rates: no annual factor)
+            info["window_peak_cost"] = capacity_cost if info["window_steps"] else 0
+            info["peak_cost"] = grid_connection_rate * weights["grid_connection"] + (
+                0 if info["window_steps"] else capacity_cost)
             peak_cost_info = (
                 f"capacity charge {rates['capacity_charge']:.2f} €/kW·a "
-                f"(weight {weights['capacity_charge']}), "
+                f"(weight {weights['capacity_charge']}){window_info}, "
                 f"grid connection {grid_connection_rate:.2f} €/kW·a "
                 f"(weight {weights['grid_connection']})")
             if info["peak_cost"] == 0:
+                # no cost term on overall peak (also with only capacity charge in windows)
                 info["peak_cost"] = self.PEAK_POWER_COST
-                peak_cost_info = f"fallback peak power cost {self.PEAK_POWER_COST} €/kW·a"
+                peak_cost_info += f", fallback peak power cost {self.PEAK_POWER_COST} €/kW·a"
             logging.info(
-                f"oemof: GC {gc_id}: method {settings['electricity_costs_method']['value']}, "
+                f"oemof: GC {gc_id}: method {method}, "
                 f"grid operator {rates['grid_operator']}, voltage level {rates['voltage_level']}, "
                 f"{rates['fee_type']} (estimated {energy_sim * annual_factor:.0f} kWh/a), "
                 f"energy price {rates['energy_price']:.4f} €/kWh net, "
@@ -391,7 +416,8 @@ class OemofSolph(Strategy):
             energy_costs = [gc_update[gc_id]["cost"] for gc_id in group["gcs"]]
             # 1 kWh in one step = ts_per_hour kW of peak
             penalty = max(self.DESIRED_SOC_PENALTY, self.DESIRED_SOC_PENALTY_FACTOR * max(
-                gc_update[gc_id]["cost"] + gc_update[gc_id]["peak_cost"] * self.ts_per_hour
+                gc_update[gc_id]["cost"] + self.ts_per_hour * (
+                    gc_update[gc_id]["peak_cost"] + gc_update[gc_id]["window_peak_cost"])
                 for gc_id in group["gcs"]))
             # all energy free: relative to 1 €/kWh
             positive_costs = [cost for cost in energy_costs if cost > 0]
@@ -580,6 +606,17 @@ class OemofSolph(Strategy):
                     + penalty * sum(
                         model.desired_soc_shortfall[i] for i in range(len(desired_socs)))
                     + sum(gc_update[gc_id]["peak_cost"] * model.gc_peak[gc_id] for gc_id in gcs))
+                # peak power inside peak load windows (only GCs with *_w_plw capacity charge)
+                window_gcs = [gc_id for gc_id in gcs if gc_update[gc_id]["window_steps"]]
+                if window_gcs:
+                    model.gc_window_peak = po.Var(window_gcs, within=po.NonNegativeReals)
+                    model.gc_window_peak_constraint = po.Constraint(
+                        window_gcs, model.TIMESTEPS,
+                        rule=lambda m, gc_id, t: (
+                            m.flow[gc_sources[gc_id], gcs[gc_id], t] <= m.gc_window_peak[gc_id]
+                            if gc_update[gc_id]["window_steps"][t] else po.Constraint.Skip))
+                    objective += sum(gc_update[gc_id]["window_peak_cost"]
+                                     * model.gc_window_peak[gc_id] for gc_id in window_gcs)
                 model.del_component("objective")
                 model.objective = po.Objective(sense=po.minimize, expr=objective)
                 t_solve_start = perf_counter()
