@@ -247,6 +247,78 @@ class TestOemofSolphPeakLoadWindows:
             self.run(tmp_path, time_windows=time_windows)
 
 
+class TestOemofSolphVariablePrices:
+    # cheap 12:00-16:00 (time steps 48-63)
+    CHEAP = [48 <= i < 64 for i in range(96)]
+
+    def run(self, tmp_path, method, options=None, signals=True, cheap_price=0, first_hour=0,
+            gc_cost=0.3):
+        # returns energy charged in cheap time steps and in other time steps (fixed load removed)
+        pytest.importorskip("oemof.solph")
+        objective = deepcopy(TEMPLATE)
+        objective["electricity_costs_method"]["value"] = method
+        # fallback peak cost only: charging not spread by capacity charge
+        objective["capacity_charge"]["weight"] = 0
+        scenario_json = get_vehicle_scenario()
+        scenario_json["components"]["grid_connectors"]["GC1"]["cost"]["value"] = gc_cost
+        if signals:
+            scenario_json["events"]["grid_operator_signals"] = [{
+                "signal_time": "2020-01-01T00:00:00+01:00", "grid_connector_id": "GC1",
+                "start_time": f"2020-01-01T{hour:02d}:00:00+01:00",
+                "cost": {"type": "fixed", "value": value}}
+                for hour, value in [(first_hour, 0.3), (12, cheap_price), (16, 0.3)]]
+        s = scenario.Scenario(scenario_json, tmp_path)
+        s.run("oemof_solph", dict({
+            "oemof_objective": write_objective(tmp_path, objective),
+            "cost_parameters_file": PRICE_SHEET_PATH,
+        }, **(options or dict())))
+        assert s.step_i == s.n_intervals
+        # desired SoC is a lower bound (negative prices: charge more)
+        assert s.strat.world_state.vehicles["bus_0"].battery.soc > 0.9 - 1e-3
+        load = [p - 20 for p in s.totalLoad["GC1"]]
+        return (sum(p for p, c in zip(load, self.CHEAP) if c) / 4,
+                sum(p for p, c in zip(load, self.CHEAP) if not c) / 4)
+
+    def test_charging_moves_to_cheap_time_steps(self, tmp_path):
+        cheap, other = self.run(tmp_path, "variable_wo_plw")
+        assert cheap > 80
+        assert other == pytest.approx(0, abs=0.1)
+        # fixed rates: price signals ignored, charging spread over the standing time
+        cheap, other = self.run(tmp_path, "fixed_wo_plw")
+        assert other > 40
+
+    def test_no_price_series_uses_fixed_rates(self, tmp_path):
+        # from SimBA: GC without price CSV (random prices)
+        cheap, other = self.run(
+            tmp_path, "variable_wo_plw", {"oemof_price_components": {"GC1": None}})
+        assert other > 40
+        # direct SpiceEV call without price signals: constant GC price
+        cheap, other = self.run(tmp_path, "variable_wo_plw", signals=False)
+        assert other > 40
+
+    def test_gc_cost_only_without_price_signals(self, tmp_path):
+        # GC cost (placeholder in SimBA) far below signal prices: ignored if signals exist,
+        # time steps before first signal get the first price
+        with pytest.warns(UserWarning, match="GC1.*before first price signal"):
+            cheap, other = self.run(tmp_path, "variable_wo_plw", first_hour=6, gc_cost=-1)
+        assert cheap > 80
+        assert other == pytest.approx(0, abs=0.1)
+
+    def test_negative_prices(self, tmp_path):
+        cheap, other = self.run(tmp_path, "variable_wo_plw", cheap_price=-0.5)
+        assert cheap > 80
+        assert other == pytest.approx(0, abs=0.1)
+
+    def test_methods_logged(self, tmp_path, caplog):
+        caplog.set_level("INFO")
+        self.run(tmp_path, "variable_wo_plw", {
+            "oemof_price_components": {"GC1": ["commodity"]},
+            "cost_calculation_method_deps": "fixed_w_plw"})
+        messages = [r.getMessage() for r in caplog.records if "GC1" in r.getMessage()]
+        assert any("variable_wo_plw" in m and "cost calculation fixed_w_plw" in m
+                   and "price series with commodity, fixed procurement" in m for m in messages)
+
+
 class TestObjectiveRates:
     def run(self, tmp_path, weights, rates=None):
         pytest.importorskip("oemof.solph")
@@ -481,6 +553,48 @@ class TestGetGcRates:
         price_sheet = load_price_sheet()
         self.get_rates(price_sheet, "default_grid_operator", "XV", 1e3,
                        {"energy_charges": 1, "capacity_charge": 1})
+
+
+class TestEnergyPrice:
+    # test price sheet, RLM MV in €/kWh: procurement 0.077, commodity 0.0232, rest 0.04607
+    RATES = oemof_objective.get_gc_rates(
+        load_price_sheet(), "GC1", "default_grid_operator", "MV", 2e5,
+        {"energy_charges": 1, "capacity_charge": 1})
+
+    def test_rates_contain_components(self):
+        assert self.RATES["procurement_price"] == pytest.approx(0.077)
+        assert self.RATES["commodity_price"] == pytest.approx(0.0232)
+        assert self.RATES["energy_price"] == pytest.approx(0.14627)
+
+    @pytest.mark.parametrize("components, added", [
+        (["procurement", "commodity"], 0.04607),
+        (["procurement"], 0.04607 + 0.0232),
+        (["commodity"], 0.04607 + 0.077),
+        # only virtual costs in the series
+        ([], 0.14627),
+    ])
+    def test_missing_components_filled_from_cost_file(self, components, added):
+        series = [0.1, -0.05, 0.3]
+        price, _ = oemof_objective.get_energy_price(self.RATES, series, components)
+        assert list(price) == pytest.approx([p + added for p in series])
+
+    def test_no_price_series_uses_fixed_rates(self):
+        for series, components in [(None, ["procurement"]), ([0.1, 0.2], None)]:
+            price, info = oemof_objective.get_energy_price(self.RATES, series, components)
+            assert price == pytest.approx(0.14627)
+            assert "no price series" in info
+
+    def test_price_components_option(self):
+        gc_ids = ["GC1", "GC2"]
+        # direct SpiceEV call: series is procurement only
+        assert oemof_objective.get_price_components(None, gc_ids) == {
+            "GC1": ["procurement"], "GC2": ["procurement"]}
+        # from SimBA: per GC, None = no price series (random prices)
+        option = {"GC1": ["commodity", "procurement"], "GC2": None}
+        assert oemof_objective.get_price_components(option, gc_ids) == option
+        for invalid in [["procurement"], {"GC1": ["virtual"]}, {"GC1": "procurement"}]:
+            with pytest.raises(ValueError, match="oemof_price_components"):
+                oemof_objective.get_price_components(invalid, gc_ids)
 
 
 class TestReadObjective:

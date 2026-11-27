@@ -6,6 +6,7 @@ from pathlib import Path
 from time import perf_counter
 import warnings
 
+import numpy as np
 import oemof.solph as solph
 import pandas as pd
 import pyomo.environ as po
@@ -13,7 +14,8 @@ import pyomo.environ as po
 from spice_ev import costs, util
 from spice_ev.events import FixedLoad, GridOperatorSignal, LocalEnergyGeneration
 from spice_ev.oemof_objective import (
-    get_gc_rates, get_objective_rates, get_window_steps, read_objective)
+    get_energy_price, get_gc_rates, get_objective_rates, get_price_components, get_window_steps,
+    read_objective)
 from spice_ev.strategy import Strategy
 
 
@@ -44,11 +46,12 @@ class OemofSolph(Strategy):
         gc_settings = read_objective(
             kwargs.get("oemof_objective") or kwargs.get("oemof_objective_path"),
             self.world_state.grid_connectors.keys())
-        for gc_id, settings in gc_settings.items():
-            if settings["electricity_costs_method"]["value"].startswith("variable"):
-                raise NotImplementedError(
-                    f"oemof_objective: GC {gc_id}: electricity_costs_method "
-                    f"{settings['electricity_costs_method']['value']} not supported yet")
+        # price components contained in the price signals per GC (set by SimBA)
+        price_components = get_price_components(
+            kwargs.get("oemof_price_components"), gc_settings.keys())
+        # cost calculation after the simulation, independent of electricity_costs_method
+        cost_method = (kwargs.get("cost_calculation_method_deps")
+                       or costs.DEFAULT_COST_CALCULATION["oemof_solph"])
         # capex rates (grid connection, storage sizing) per GC, computed by SimBA
         capex_rates = get_objective_rates(kwargs.get("oemof_objective_rates"), gc_settings)
         # cost parameter file: -cp in SpiceEV, cost_parameters_path in SimBA
@@ -82,12 +85,14 @@ class OemofSolph(Strategy):
             return -((start_time - datetime) // self.interval)
 
         # get GC info for whole simulation from events
-        # (energy prices come from the cost parameter file, not from signals)
+        # (price signals only used for variable_*, otherwise prices from cost parameter file)
         gc_update = {gc_id: {
             "max_power": gc.max_power,
             "scalar": True,
             "fixed_load": dict(),
             "generation": dict(),
+            # from price signals, NaN before first signal
+            "price": pd.Series(np.nan, index=time_index[:-1], dtype=float),
         } for gc_id, gc in self.world_state.grid_connectors.items()}
         gc_events = kwargs["events"].grid_operator_signals
         for event in sorted(gc_events, key=lambda ev: ev.start_time):
@@ -100,6 +105,12 @@ class OemofSolph(Strategy):
                 continue
             # events before scenario start apply from the first time step
             idx = max(time_to_index(event.start_time), 0)
+            method = gc_settings[gc_id]["electricity_costs_method"]["value"]
+            if event.cost is not None and method.startswith("variable"):
+                if event.cost["type"] != "fixed":
+                    raise Exception(f"oemof_objective: GC {gc_id}: {method} needs fixed prices "
+                                    f"in price signals, got {event.cost}")
+                gc_update[gc_id]["price"].iloc[idx:] = event.cost["value"]
             # set max power from event, never above static GC max power (as in Strategy.step)
             event_power = event.max_power
             static_power = self.world_state.grid_connectors[gc_id].max_power
@@ -332,7 +343,26 @@ class OemofSolph(Strategy):
                 price_sheet, gc_id, gc.grid_operator, gc.voltage_level,
                 energy_sim * annual_factor, weights)
             grid_connection_rate = capex_rates[gc_id]["grid_connection"]
-            info["cost"] = rates["energy_price"] * annual_factor * energy_weight
+            price_info = f"{rates['energy_price']:.4f} €/kWh net"
+            if method.startswith("variable"):
+                price_series = info["price"]
+                if price_series.isna().all():
+                    # no price signals: constant price of GC if given, otherwise fixed rates
+                    price_series = None
+                    if gc.cost.get("type") == "fixed":
+                        price_series = pd.Series(gc.cost["value"], index=info["price"].index)
+                elif price_series.isna().any():
+                    warnings.warn(f"oemof: GC {gc_id}: no price before first price signal, "
+                                  f"using first price")
+                    price_series = price_series.bfill()
+                price, components_info = get_energy_price(
+                    rates, price_series, price_components[gc_id])
+                price = np.asarray(price, dtype=float)
+                price_info = (f"{price.min():.4f} to {price.max():.4f} €/kWh net "
+                              f"({components_info})")
+                info["cost"] = price * annual_factor * energy_weight
+            else:
+                info["cost"] = rates["energy_price"] * annual_factor * energy_weight
             info["fee_type"] = rates["fee_type"]
             capacity_cost = rates["capacity_charge"] * weights["capacity_charge"]
             # peak load windows: capacity charge only on peak inside windows (True per step)
@@ -367,10 +397,10 @@ class OemofSolph(Strategy):
                 info["peak_cost"] = self.PEAK_POWER_COST
                 peak_cost_info += f", fallback peak power cost {self.PEAK_POWER_COST} €/kW·a"
             logging.info(
-                f"oemof: GC {gc_id}: method {method}, "
+                f"oemof: GC {gc_id}: method {method} (cost calculation {cost_method}), "
                 f"grid operator {rates['grid_operator']}, voltage level {rates['voltage_level']}, "
                 f"{rates['fee_type']} (estimated {energy_sim * annual_factor:.0f} kWh/a), "
-                f"energy price {rates['energy_price']:.4f} €/kWh net, "
+                f"energy price {price_info}, "
                 f"weight {energy_weight}, annual factor {annual_factor:.2f}, {peak_cost_info}")
 
         # split into independent energy systems: GCs are coupled only by vehicles visiting
@@ -413,16 +443,18 @@ class OemofSolph(Strategy):
                 continue
             t_group = perf_counter()
             # technical terms fitting the objective in €/a (per group)
-            energy_costs = [gc_update[gc_id]["cost"] for gc_id in group["gcs"]]
+            # energy costs per GC and time step (fixed: one value)
+            energy_costs = np.concatenate([
+                np.atleast_1d(gc_update[gc_id]["cost"]) for gc_id in group["gcs"]])
             # 1 kWh in one step = ts_per_hour kW of peak
             penalty = max(self.DESIRED_SOC_PENALTY, self.DESIRED_SOC_PENALTY_FACTOR * max(
-                gc_update[gc_id]["cost"] + self.ts_per_hour * (
+                np.max(gc_update[gc_id]["cost"]) + self.ts_per_hour * (
                     gc_update[gc_id]["peak_cost"] + gc_update[gc_id]["window_peak_cost"])
                 for gc_id in group["gcs"]))
             # all energy free: relative to 1 €/kWh
-            positive_costs = [cost for cost in energy_costs if cost > 0]
+            positive_costs = energy_costs[energy_costs > 0]
             aux_flow_cost = self.AUX_FLOW_COST_FACTOR * (
-                min(positive_costs) if positive_costs else 1)
+                positive_costs.min() if positive_costs.size else 1)
             logging.info(
                 f"oemof: GC(s) {group['gcs']}: desired SoC penalty {penalty:.2f} €/kWh, "
                 f"auxiliary flow cost {aux_flow_cost:.2e} €/kWh")
@@ -450,7 +482,9 @@ class OemofSolph(Strategy):
                     inputs={gc_bus: solph.Flow(
                         nominal_capacity=gc_nominal,
                         maximum=gc_max_power,
-                        variable_costs=0,  # no associated cost or gain for feed-in
+                        # no gain for feed-in; negative prices: drawing power only to feed it
+                        # back in must not pay off
+                        variable_costs=np.maximum(-gc_update[gc_id]["cost"], 0),
                     )}
                 ))
                 for name, fixed_load_list in gc_update[gc_id]["fixed_load"].items():

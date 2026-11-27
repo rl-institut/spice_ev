@@ -25,6 +25,9 @@ OPTIONAL_ENTRIES = {
     "grid_connection": {"weight": 0},
     "stationary_storage_sizing": {"weight": 0, "min_capacity_kWh": 0, "max_capacity_kWh": None},
 }
+# components a price series may contain (besides virtual costs), see strategy option
+# oemof_price_components
+PRICE_COMPONENTS = ["procurement", "commodity"]
 
 
 def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply_pa, weights):
@@ -46,8 +49,8 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
         needed, set to 0)
     :type weights: dict
     :raises Exception: if a needed rate is missing in the cost parameter file
-    :return: grid_operator, voltage_level, fee_type (RLM/SLP), energy_price in €/kWh,
-        capacity_charge in €/kW·a (unweighted)
+    :return: grid_operator, voltage_level, fee_type (RLM/SLP), energy_price (total),
+        procurement_price and commodity_price in €/kWh, capacity_charge in €/kW·a (unweighted)
     :rtype: dict
     """
     if grid_operator is None:
@@ -56,7 +59,8 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
         warnings.warn(f"oemof_objective: GC {gc_id} has no voltage level, using MV")
         voltage_level = "MV"
     rates = {"grid_operator": grid_operator, "voltage_level": voltage_level,
-             "fee_type": None, "energy_price": 0, "capacity_charge": 0}
+             "fee_type": None, "energy_price": 0, "procurement_price": 0, "commodity_price": 0,
+             "capacity_charge": 0}
     # billing type from annual energy, utilization time always >= 2500 h/a
     fee_type = "SLP" if energy_supply_pa <= costs.MAX_ENERGY_SUPPLY_PER_YEAR_SLP else "RLM"
     rates["fee_type"] = fee_type
@@ -78,8 +82,9 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
                 costs.UTILIZATION_TIME_PER_YEAR_EC, energy_supply_pa)
             # net energy price in ct/kWh: no VAT
             levies = operator_sheet["levies"]
+            procurement_charge = operator_sheet["power_procurement"]["charge"]
             energy_price = (
-                operator_sheet["power_procurement"]["charge"]
+                procurement_charge
                 + commodity_charge
                 + levies["EEG_levy"] + levies["chp_levy"] + levies["individual_charge_levy"]
                 + levies["offshore_levy"] + levies["interruptible_loads_levy"]
@@ -91,10 +96,62 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
                 f"grid operator {grid_operator}, voltage level {voltage_level}: entry {e} "
                 f"missing in cost parameter file") from e
         if "energy_charges" in active:
-            rates["energy_price"] = energy_price / 100  # ct -> €
+            # ct -> €
+            rates["energy_price"] = energy_price / 100
+            rates["procurement_price"] = procurement_charge / 100
+            rates["commodity_price"] = commodity_charge / 100
         if "capacity_charge" in active:
             rates["capacity_charge"] = capacity_charge
     return rates
+
+
+def get_price_components(option, gc_ids):
+    """ Check strategy option oemof_price_components, get price components per grid connector.
+
+    :param option: strategy option oemof_price_components, set by SimBA (None: not given)
+    :type option: dict
+    :param gc_ids: IDs of grid connectors in scenario
+    :type gc_ids: iterable
+    :raises ValueError: if the option is invalid
+    :return: components contained in the price series per GC ID (None: no price series)
+    :rtype: dict
+    """
+    if option is None:
+        # direct SpiceEV call: price series is procurement only
+        return {gc_id: ["procurement"] for gc_id in gc_ids}
+    if not isinstance(option, dict):
+        raise ValueError("oemof_price_components must be an object {GC ID: list or null}")
+    for gc_id, components in option.items():
+        if components is not None and not (
+                isinstance(components, list) and set(components) <= set(PRICE_COMPONENTS)):
+            raise ValueError(f"oemof_price_components: GC {gc_id}: invalid value {components}, "
+                             f"must be null or a list of {PRICE_COMPONENTS}")
+    # GCs not in option: as in direct SpiceEV call
+    return {gc_id: option.get(gc_id, ["procurement"]) for gc_id in gc_ids}
+
+
+def get_energy_price(rates, price_series, components):
+    """ Get net energy price per time step for electricity_costs_method variable_*.
+
+    Price components missing in the price series are taken from the cost parameter file.
+
+    :param rates: rates of the grid connector (see get_gc_rates)
+    :type rates: dict
+    :param price_series: price per time step from grid operator signals in €/kWh (None: none)
+    :type price_series: list or pandas.Series
+    :param components: price components contained in the series (None: no price series)
+    :type components: list
+    :return: energy price in €/kWh (per time step, or fixed without price series), description
+    :rtype: tuple
+    """
+    if price_series is None or components is None:
+        return rates["energy_price"], "no price series, fixed rates"
+    # series replaces the fixed rates of the components it contains
+    fixed_rest = rates["energy_price"] - sum(rates[f"{c}_price"] for c in components)
+    missing = [c for c in PRICE_COMPONENTS if c not in components]
+    info = (f"price series with {', '.join(components) or 'virtual costs only'}, "
+            f"fixed {', '.join(missing + ['levies and taxes'])}")
+    return [p + fixed_rest for p in price_series], info
 
 
 def get_window_steps(time_windows, gc_id, grid_operator, voltage_level, times):
