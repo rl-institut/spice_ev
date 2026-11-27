@@ -358,6 +358,9 @@ class OemofSolph(Strategy):
                     warnings.warn(f"oemof: GC {gc_id}: no price before first price signal, "
                                   f"using first price")
                     price_series = price_series.bfill()
+                # price signals and GC cost in ct/kWh -> €/kWh
+                if price_series is not None:
+                    price_series = price_series / 100
                 price, components_info = get_energy_price(
                     rates, price_series, price_components[gc_id])
                 price = np.asarray(price, dtype=float)

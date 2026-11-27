@@ -2,6 +2,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import pytest
+import re
 import warnings
 
 from spice_ev import oemof_objective, scenario
@@ -252,8 +253,9 @@ class TestOemofSolphVariablePrices:
     CHEAP = [48 <= i < 64 for i in range(96)]
 
     def run(self, tmp_path, method, options=None, signals=True, cheap_price=0, first_hour=0,
-            gc_cost=0.3, polynomial=False):
+            gc_cost=30, polynomial=False):
         # returns energy charged in cheap time steps and in other time steps (fixed load removed)
+        # prices of GC and signals in ct/kWh
         # polynomial: prices of GC and signals as polynomial with linear coefficient only
         def cost(value):
             if polynomial:
@@ -271,7 +273,7 @@ class TestOemofSolphVariablePrices:
                 "signal_time": "2020-01-01T00:00:00+01:00", "grid_connector_id": "GC1",
                 "start_time": f"2020-01-01T{hour:02d}:00:00+01:00",
                 "cost": cost(value)}
-                for hour, value in [(first_hour, 0.3), (12, cheap_price), (16, 0.3)]]
+                for hour, value in [(first_hour, 30), (12, cheap_price), (16, 30)]]
         s = scenario.Scenario(scenario_json, tmp_path)
         s.run("oemof_solph", dict({
             "oemof_objective": write_objective(tmp_path, objective),
@@ -305,7 +307,7 @@ class TestOemofSolphVariablePrices:
         # GC cost (placeholder in SimBA) far below signal prices: ignored if signals exist,
         # time steps before first signal get the first price
         with pytest.warns(UserWarning, match="GC1.*before first price signal"):
-            cheap, other = self.run(tmp_path, "variable_wo_plw", first_hour=6, gc_cost=-1)
+            cheap, other = self.run(tmp_path, "variable_wo_plw", first_hour=6, gc_cost=-100)
         assert cheap > 80
         assert other == pytest.approx(0, abs=0.1)
 
@@ -318,9 +320,20 @@ class TestOemofSolphVariablePrices:
             self.run(tmp_path, "fixed_wo_plw", signals=signals, polynomial=True)
 
     def test_negative_prices(self, tmp_path):
-        cheap, other = self.run(tmp_path, "variable_wo_plw", cheap_price=-0.5)
+        cheap, other = self.run(tmp_path, "variable_wo_plw", cheap_price=-50)
         assert cheap > 80
         assert other == pytest.approx(0, abs=0.1)
+
+    def test_price_signals_converted_from_ct(self, tmp_path, caplog):
+        # signals of 0 and 30 ct/kWh: spread of 0.30 €/kWh, same fixed rest added to both
+        caplog.set_level("INFO")
+        self.run(tmp_path, "variable_wo_plw")
+        message = next(r.getMessage() for r in caplog.records
+                       if r.getMessage().startswith("oemof: GC GC1:"))
+        low, high = map(float, re.search(
+            r"energy price (-?[\d.]+) to (-?[\d.]+) €/kWh", message).groups())
+        assert high - low == pytest.approx(0.3, abs=1e-4)
+        assert 0 < low < 0.3
 
     def test_methods_logged(self, tmp_path, caplog):
         caplog.set_level("INFO")
