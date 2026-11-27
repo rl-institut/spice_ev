@@ -349,7 +349,10 @@ class OemofSolph(Strategy):
                 if price_series.isna().all():
                     # no price signals: constant price of GC if given, otherwise fixed rates
                     price_series = None
-                    if gc.cost.get("type") == "fixed":
+                    if gc.cost:
+                        if gc.cost.get("type") != "fixed":
+                            raise Exception(f"oemof_objective: GC {gc_id}: {method} needs fixed "
+                                            f"prices in GC cost, got {gc.cost}")
                         price_series = pd.Series(gc.cost["value"], index=info["price"].index)
                 elif price_series.isna().any():
                     warnings.warn(f"oemof: GC {gc_id}: no price before first price signal, "

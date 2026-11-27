@@ -252,20 +252,25 @@ class TestOemofSolphVariablePrices:
     CHEAP = [48 <= i < 64 for i in range(96)]
 
     def run(self, tmp_path, method, options=None, signals=True, cheap_price=0, first_hour=0,
-            gc_cost=0.3):
+            gc_cost=0.3, polynomial=False):
         # returns energy charged in cheap time steps and in other time steps (fixed load removed)
+        # polynomial: prices of GC and signals as polynomial with linear coefficient only
+        def cost(value):
+            if polynomial:
+                return {"type": "polynomial", "value": [0, value, 0]}
+            return {"type": "fixed", "value": value}
         pytest.importorskip("oemof.solph")
         objective = deepcopy(TEMPLATE)
         objective["electricity_costs_method"]["value"] = method
         # fallback peak cost only: charging not spread by capacity charge
         objective["capacity_charge"]["weight"] = 0
         scenario_json = get_vehicle_scenario()
-        scenario_json["components"]["grid_connectors"]["GC1"]["cost"]["value"] = gc_cost
+        scenario_json["components"]["grid_connectors"]["GC1"]["cost"] = cost(gc_cost)
         if signals:
             scenario_json["events"]["grid_operator_signals"] = [{
                 "signal_time": "2020-01-01T00:00:00+01:00", "grid_connector_id": "GC1",
                 "start_time": f"2020-01-01T{hour:02d}:00:00+01:00",
-                "cost": {"type": "fixed", "value": value}}
+                "cost": cost(value)}
                 for hour, value in [(first_hour, 0.3), (12, cheap_price), (16, 0.3)]]
         s = scenario.Scenario(scenario_json, tmp_path)
         s.run("oemof_solph", dict({
@@ -303,6 +308,14 @@ class TestOemofSolphVariablePrices:
             cheap, other = self.run(tmp_path, "variable_wo_plw", first_hour=6, gc_cost=-1)
         assert cheap > 80
         assert other == pytest.approx(0, abs=0.1)
+
+    def test_non_fixed_prices_abort(self, tmp_path):
+        # in price signals or, without signals, in GC cost
+        for signals in [True, False]:
+            with pytest.raises(Exception, match="GC1.*needs fixed prices"):
+                self.run(tmp_path, "variable_wo_plw", signals=signals, polynomial=True)
+            # fixed rates: prices of GC and signals not used
+            self.run(tmp_path, "fixed_wo_plw", signals=signals, polynomial=True)
 
     def test_negative_prices(self, tmp_path):
         cheap, other = self.run(tmp_path, "variable_wo_plw", cheap_price=-0.5)
