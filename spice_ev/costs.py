@@ -121,6 +121,28 @@ def calculate_capacity_costs_rlm(capacity_charge, power):
     return capacity_charge * power  # [€]
 
 
+def find_pv_feed_in_charge(price_sheet, power_pv_nominal):
+    """ Find PV feed-in remuneration from the tier matching the nominal power of the PV plant.
+
+    :param price_sheet: price sheet of one grid operator
+    :type price_sheet: dict
+    :param power_pv_nominal: nominal power of PV power plant in kWp
+    :type power_pv_nominal: float
+    :return: feed-in remuneration in ct/kWh (0 above highest tier)
+    :rtype: float
+    """
+    pv_nominal_power_max = price_sheet["feed-in_remuneration"]["PV"]["kWp"]
+    pv_remuneration = price_sheet["feed-in_remuneration"]["PV"]["remuneration"]
+    for max_power, remuneration in zip(pv_nominal_power_max, pv_remuneration):
+        if power_pv_nominal <= max_power:
+            return remuneration
+    # above highest tier: no remuneration
+    warnings.warn(f"No feed-in remuneration for PV defined for nominal power of "
+                  f"{power_pv_nominal} kWp (highest tier: {pv_nominal_power_max[-1]} kWp), "
+                  "using 0 ct/kWh")
+    return 0
+
+
 def calculate_feed_in_remuneration(feed_in_charge, power_feed_in_list,
                                    timestamps_list, interval, fraction_year):
     """ Calculate the feed-in remuneration per year and simulation period.
@@ -674,19 +696,7 @@ def calculate_costs(cc_type, voltage_level, interval,
     # get nominal power of pv power plant
     # PV power plant existing
     if power_pv_nominal != 0:
-        # find charge for PV remuneration depending on nominal power pf PV plant
-        pv_nominal_power_max = price_sheet["feed-in_remuneration"]["PV"]["kWp"]
-        pv_remuneration = price_sheet["feed-in_remuneration"]["PV"]["remuneration"]
-        for max_power, remuneration in zip(pv_nominal_power_max, pv_remuneration):
-            if power_pv_nominal <= max_power:
-                feed_in_charge_pv = remuneration  # [ct/kWh]
-                break
-        else:
-            # above highest tier: no remuneration
-            feed_in_charge_pv = 0  # [ct/kWh]
-            warnings.warn(f"No feed-in remuneration for PV defined for nominal power of "
-                          f"{power_pv_nominal} kWp (highest tier: {pv_nominal_power_max[-1]} kWp), "
-                          "using 0 ct/kWh")
+        feed_in_charge_pv = find_pv_feed_in_charge(price_sheet, power_pv_nominal)  # [ct/kWh]
     # PV power plant not existing
     else:
         feed_in_charge_pv = 0  # [ct/kWh]

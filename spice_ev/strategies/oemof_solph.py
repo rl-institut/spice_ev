@@ -339,9 +339,18 @@ class OemofSolph(Strategy):
             weights = {entry: settings[entry]["weight"] for entry in [
                 "energy_charges", "capacity_charge", "grid_connection"]}
             energy_weight = weights["energy_charges"]
+            # PV feed-in (only if generation can be fed in, see grid_feed_in_source)
+            feed_in_source = settings["grid_feed_in_source"]["value"]
+            feed_in = feed_in_source == "direct_pv_only" and bool(info["generation"])
+            pv_nominal_power = sum(
+                pv.nominal_power for pv in self.world_state.photovoltaics.values()
+                if pv.parent == gc_id)
+            if feed_in and pv_nominal_power == 0:
+                warnings.warn(f"oemof: GC {gc_id}: local generation without PV nominal power, "
+                              f"no feed-in remuneration")
             rates = get_gc_rates(
                 price_sheet, gc_id, gc.grid_operator, gc.voltage_level,
-                energy_sim * annual_factor, weights)
+                energy_sim * annual_factor, weights, pv_nominal_power if feed_in else 0)
             grid_connection_rate = capex_rates[gc_id]["grid_connection"]
             price_info = f"{rates['energy_price']:.4f} €/kWh net"
             if method.startswith("variable"):
@@ -369,6 +378,14 @@ class OemofSolph(Strategy):
                 info["cost"] = price * annual_factor * energy_weight
             else:
                 info["cost"] = rates["energy_price"] * annual_factor * energy_weight
+            # feed-in earns min(r, p(t)): feeding in while drawing from the grid never pays off
+            info["feed_in_cost"] = -np.minimum(
+                rates["feed_in_remuneration"] * annual_factor * energy_weight,
+                info["cost"]) if feed_in else None
+            feed_in_info = f"feed-in {feed_in_source}"
+            if feed_in:
+                feed_in_info += (f" (PV {pv_nominal_power:.0f} kWp, remuneration "
+                                 f"{rates['feed_in_remuneration']:.4f} €/kWh net)")
             info["fee_type"] = rates["fee_type"]
             capacity_cost = rates["capacity_charge"] * weights["capacity_charge"]
             # peak load windows: capacity charge only on peak inside windows (True per step)
@@ -407,7 +424,8 @@ class OemofSolph(Strategy):
                 f"grid operator {rates['grid_operator']}, voltage level {rates['voltage_level']}, "
                 f"{rates['fee_type']} (estimated {energy_sim * annual_factor:.0f} kWh/a), "
                 f"energy price {price_info}, "
-                f"weight {energy_weight}, annual factor {annual_factor:.2f}, {peak_cost_info}")
+                f"weight {energy_weight}, annual factor {annual_factor:.2f}, {feed_in_info}, "
+                f"{peak_cost_info}")
 
         # split into independent energy systems: GCs are coupled only by vehicles visiting
         # several of them (union-find over GC IDs)
@@ -483,28 +501,42 @@ class OemofSolph(Strategy):
                     )}
                 )
                 es.add(gc_sources[gc_id])
-                es.add(solph.components.Sink(
-                    label=f"GC_{gc_id}_sink",
-                    inputs={gc_bus: solph.Flow(
-                        nominal_capacity=gc_nominal,
-                        maximum=gc_max_power,
-                        # no gain for feed-in; negative prices: drawing power only to feed it
-                        # back in must not pay off
-                        variable_costs=np.maximum(-gc_update[gc_id]["cost"], 0),
-                    )}
-                ))
+                # GC bus without feed-in sink: grid supply, storage and V2G can't feed in
                 for name, fixed_load_list in gc_update[gc_id]["fixed_load"].items():
                     es.add(solph.components.Sink(
                         label=f"GC_{gc_id}_{name}_sink",
                         inputs={gc_bus: solph.Flow(nominal_capacity=1, fix=fixed_load_list)}
                     ))
+                gcs[gc_id] = gc_bus
+                es.add(gc_bus)
+                # PV bus (layout by grid_feed_in_source): own use, feed-in, curtailment
+                if not gc_update[gc_id]["generation"]:
+                    continue
+                pv_bus = solph.Bus(label=f"GC_{gc_id}_PV")
+                es.add(pv_bus)
                 for name, generation_list in gc_update[gc_id]["generation"].items():
                     es.add(solph.components.Source(
                         label=f"GC_{gc_id}_{name}_source",
-                        outputs={gc_bus: solph.Flow(nominal_capacity=1, fix=generation_list)}
+                        outputs={pv_bus: solph.Flow(nominal_capacity=1, fix=generation_list)}
                     ))
-                gcs[gc_id] = gc_bus
-                es.add(gc_bus)
+                es.add(solph.components.Converter(
+                    label=f"GC_{gc_id}_PV_own_use",
+                    inputs={pv_bus: solph.Flow()},
+                    outputs={gc_bus: solph.Flow()},
+                ))
+                es.add(solph.components.Sink(
+                    label=f"GC_{gc_id}_PV_curtailment",
+                    inputs={pv_bus: solph.Flow(variable_costs=aux_flow_cost)},
+                ))
+                if gc_update[gc_id]["feed_in_cost"] is not None:
+                    es.add(solph.components.Sink(
+                        label=f"GC_{gc_id}_feed_in",
+                        inputs={pv_bus: solph.Flow(
+                            nominal_capacity=gc_nominal,
+                            maximum=gc_max_power,
+                            variable_costs=gc_update[gc_id]["feed_in_cost"],
+                        )}
+                    ))
 
             # battery model -> (battery type, battery ID, capacity)
             storage_info = dict()

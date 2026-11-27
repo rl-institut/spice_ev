@@ -7,6 +7,8 @@ import warnings
 from spice_ev import costs, util
 
 ELECTRICITY_COSTS_METHODS = ["fixed_wo_plw", "fixed_w_plw", "variable_wo_plw", "variable_w_plw"]
+# values of grid_feed_in_source, each a fixed bus layout in oemof_solph
+GRID_FEED_IN_SOURCES = ["direct_pv_only", "none"]
 
 # entries of oemof_objective.json and their required fields ("info" is always optional)
 ENTRIES = {
@@ -14,15 +16,17 @@ ENTRIES = {
     "energy_charges": ["weight"],
     "capacity_charge": ["weight"],
     "grid_connection": ["weight"],
-    "feed_in_remuneration": ["weight"],
+    "grid_feed_in_source": ["value"],
     "stationary_storage_sizing": ["weight", "min_capacity_kWh", "max_capacity_kWh"],
     "stationary_storage_balanced": ["value"],
 }
 # units of capex rates from strategy option oemof_objective_rates (computed by SimBA)
 CAPEX_UNITS = {"grid_connection": "€/kW·a", "stationary_storage_sizing": "€/kWh·a"}
-# optional capex entries (need rates from strategy option oemof_objective_rates), default: off
+# optional entries and their defaults (capex entries need rates from strategy option
+# oemof_objective_rates, default: off)
 OPTIONAL_ENTRIES = {
     "grid_connection": {"weight": 0},
+    "grid_feed_in_source": {"value": "direct_pv_only"},
     "stationary_storage_sizing": {"weight": 0, "min_capacity_kWh": 0, "max_capacity_kWh": None},
 }
 # components a price series may contain (besides virtual costs), see strategy option
@@ -30,7 +34,8 @@ OPTIONAL_ENTRIES = {
 PRICE_COMPONENTS = ["procurement", "commodity"]
 
 
-def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply_pa, weights):
+def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply_pa, weights,
+                 pv_nominal_power=0):
     """ Get billing type and net cost rates of a grid connector from the cost parameter file.
 
     RLM always uses the rates for high utilization time (>= 2500 h/a).
@@ -48,9 +53,12 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
     :param weights: weight of energy_charges and capacity_charge (missing or 0: rate not
         needed, set to 0)
     :type weights: dict
+    :param pv_nominal_power: nominal PV power at the grid connector in kWp (0: no PV feed-in)
+    :type pv_nominal_power: float
     :raises Exception: if a needed rate is missing in the cost parameter file
     :return: grid_operator, voltage_level, fee_type (RLM/SLP), energy_price (total),
-        procurement_price and commodity_price in €/kWh, capacity_charge in €/kW·a (unweighted)
+        procurement_price, commodity_price and PV feed_in_remuneration in €/kWh, capacity_charge
+        in €/kW·a (unweighted)
     :rtype: dict
     """
     if grid_operator is None:
@@ -60,7 +68,7 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
         voltage_level = "MV"
     rates = {"grid_operator": grid_operator, "voltage_level": voltage_level,
              "fee_type": None, "energy_price": 0, "procurement_price": 0, "commodity_price": 0,
-             "capacity_charge": 0}
+             "feed_in_remuneration": 0, "capacity_charge": 0}
     # billing type from annual energy, utilization time always >= 2500 h/a
     fee_type = "SLP" if energy_supply_pa <= costs.MAX_ENERGY_SUPPLY_PER_YEAR_SLP else "RLM"
     rates["fee_type"] = fee_type
@@ -102,6 +110,15 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
             rates["commodity_price"] = commodity_charge / 100
         if "capacity_charge" in active:
             rates["capacity_charge"] = capacity_charge
+    if "energy_charges" in active and pv_nominal_power > 0:
+        # PV tier by nominal power, net (ct -> €)
+        try:
+            rates["feed_in_remuneration"] = costs.find_pv_feed_in_charge(
+                operator_sheet, pv_nominal_power) / 100
+        except KeyError as e:
+            raise Exception(
+                f"oemof_objective: GC {gc_id}: PV feed-in remuneration, grid operator "
+                f"{grid_operator}: entry {e} missing in cost parameter file") from e
     return rates
 
 
@@ -257,7 +274,7 @@ def read_objective(path, gc_ids):
     with open(path) as f:
         objective = json.load(f)
 
-    # all entries except gc_overrides and capex entries are required
+    # all entries except gc_overrides and optional entries are required
     missing = []
     for entry, fields in ENTRIES.items():
         if entry in OPTIONAL_ENTRIES:
@@ -292,6 +309,8 @@ def read_objective(path, gc_ids):
                 is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
                 if field == "value" and entry == "electricity_costs_method":
                     valid = value in ELECTRICITY_COSTS_METHODS
+                elif field == "value" and entry == "grid_feed_in_source":
+                    valid = value in GRID_FEED_IN_SOURCES
                 elif field == "value":
                     valid = isinstance(value, bool)
                 elif field == "max_capacity_kWh":
@@ -307,7 +326,7 @@ def read_objective(path, gc_ids):
 
     settings = check_entries(
         {k: v for k, v in objective.items() if k != "gc_overrides"}, "top level")
-    # missing capex entries or fields: defaults (also base for gc_overrides)
+    # missing optional entries or fields: defaults (also base for gc_overrides)
     for entry, defaults in OPTIONAL_ENTRIES.items():
         settings[entry] = dict(defaults, **settings.get(entry, dict()))
     overrides = []

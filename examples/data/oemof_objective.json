@@ -5,15 +5,15 @@
     },
     "energy_charges": {
         "weight": 1,
-        "info": "Procurement, commodity (and virtual for variable_*) costs, levies, concession fee and electricity tax per kWh, annualized, net (without VAT)"
+        "info": "Procurement, commodity (and virtual for variable_*) costs, levies, concession fee and electricity tax per kWh, minus PV feed-in remuneration min(r, p(t)) if grid_feed_in_source allows feed-in; annualized, net (without VAT)"
     },
     "capacity_charge": {
         "weight": 1,
         "info": "capacity_charge_EUR/kW*a (RLM only); peak inside peak load windows for *_w_plw, overall peak otherwise"
     },
-    "feed_in_remuneration": {
-        "weight": 1,
-        "info": "Remuneration for feed-in (PV, V2G, stationary storage) as negative costs"
+    "grid_feed_in_source": {
+        "value": "direct_pv_only",
+        "info": "Optional (default direct_pv_only). Which sources may feed into the grid: direct_pv_only (PV surplus only), none (no feed-in)"
     },
     "stationary_storage_balanced": {
         "value": true,

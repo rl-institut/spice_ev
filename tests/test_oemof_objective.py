@@ -15,7 +15,7 @@ TEMPLATE = {
     "energy_charges": {"weight": 1, "info": "description"},
     "capacity_charge": {"weight": 1},
     "grid_connection": {"weight": 0},
-    "feed_in_remuneration": {"weight": 1},
+    "grid_feed_in_source": {"value": "direct_pv_only"},
     "stationary_storage_sizing": {"weight": 0, "min_capacity_kWh": 0, "max_capacity_kWh": None},
     "stationary_storage_balanced": {"value": True},
 }
@@ -345,6 +345,117 @@ class TestOemofSolphVariablePrices:
                    and "price series with commodity, fixed procurement" in m for m in messages)
 
 
+def get_pv_scenario(capacity_charge_peak=False):
+    # one GC (MV) with constant load of 20 kW, 100 kW PV 10:00-14:00 (30 kWp tier) and a small
+    # empty stationary battery (something to optimize)
+    # capacity_charge_peak: load peak of 60 kW at 18:00 (after PV)
+    def t(hour):
+        return f"2020-01-01T{hour:02d}:00:00+01:00"
+    load = [20] * 24
+    if capacity_charge_peak:
+        load[18] = 60
+    return {
+        "scenario": {"start_time": t(0), "interval": 15, "n_intervals": 96},
+        "components": {
+            "grid_connectors": {"GC1": {
+                "max_power": 200, "voltage_level": "MV", "cost": {"type": "fixed", "value": 30}}},
+            "batteries": {"BAT1": {
+                "parent": "GC1", "capacity": 10, "soc": 0, "efficiency": 0.95,
+                "charging_curve": [[0, 40], [1, 40]]}},
+            "photovoltaics": {"PV1": {"parent": "GC1", "nominal_power": 30}},
+        },
+        "events": {
+            "fixed_load": {"load_GC1": {
+                "start_time": t(0), "step_duration_s": 3600, "grid_connector_id": "GC1",
+                "values": load}},
+            "local_generation": {"pv_GC1": {
+                "start_time": t(0), "step_duration_s": 3600, "grid_connector_id": "GC1",
+                "values": [0] * 10 + [100] * 4 + [0] * 10}},
+            "grid_operator_signals": [],
+            "vehicle_events": [],
+        },
+    }
+
+
+class TestOemofSolphFeedIn:
+    # PV generation 10:00-14:00 (time steps 40-55)
+    PV_STEPS = [40 <= i < 56 for i in range(96)]
+
+    def run(self, tmp_path, monkeypatch, feed_in_source="direct_pv_only", signals=None,
+            method="fixed_wo_plw", capacity_charge_weight=0, **scenario_args):
+        # returns planned flows of the LP: (input label, output label) -> kW per time step
+        pytest.importorskip("oemof.solph")
+        import pyomo.environ as po
+        from spice_ev.strategies import oemof_solph
+        flows = dict()
+        results = oemof_solph.solph.Results
+
+        def record_flows(model):
+            for i, o in model.FLOWS:
+                flows[(str(i.label), str(o.label))] = [
+                    po.value(model.flow[i, o, t]) for t in model.TIMESTEPS]
+            return results(model)
+        monkeypatch.setattr(oemof_solph.solph, "Results", record_flows)
+
+        objective = deepcopy(TEMPLATE)
+        objective["electricity_costs_method"]["value"] = method
+        objective["grid_feed_in_source"]["value"] = feed_in_source
+        objective["capacity_charge"]["weight"] = capacity_charge_weight
+        scenario_json = get_pv_scenario(**scenario_args)
+        # prices of signals in ct/kWh
+        scenario_json["events"]["grid_operator_signals"] = [{
+            "signal_time": "2020-01-01T00:00:00+01:00", "grid_connector_id": "GC1",
+            "start_time": f"2020-01-01T{hour:02d}:00:00+01:00",
+            "cost": {"type": "fixed", "value": value}} for hour, value in signals or []]
+        s = scenario.Scenario(scenario_json, tmp_path)
+        s.run("oemof_solph", {
+            "oemof_objective": write_objective(tmp_path, objective),
+            "cost_parameters_file": PRICE_SHEET_PATH,
+        })
+        assert s.step_i == s.n_intervals
+        return flows
+
+    def test_pv_surplus_fed_in(self, tmp_path, monkeypatch, caplog):
+        caplog.set_level("INFO")
+        flows = self.run(tmp_path, monkeypatch)
+        # 80 kW surplus for 4 h, small part stored (storing pays more than r)
+        feed_in = flows[("GC_GC1_PV", "GC_GC1_feed_in")]
+        assert 300 < sum(feed_in) / 4 <= 320
+        assert sum(flows[("GC_GC1_PV", "GC_GC1_PV_curtailment")]) == pytest.approx(0, abs=1e-3)
+        assert any("feed-in direct_pv_only (PV 30 kWp, remuneration 0.0606 €/kWh net)"
+                   in r.getMessage() for r in caplog.records)
+
+    def test_no_feed_in_with_none(self, tmp_path, monkeypatch):
+        # LP stays feasible: surplus curtailed
+        flows = self.run(tmp_path, monkeypatch, feed_in_source="none")
+        assert not any("feed_in" in o for _, o in flows)
+        assert sum(flows[("GC_GC1_PV", "GC_GC1_PV_curtailment")]) / 4 > 300
+
+    def test_no_feed_in_at_negative_prices(self, tmp_path, monkeypatch):
+        # signal price far below zero 10:00-12:00 (time steps 40-47): p(t) < 0 there
+        flows = self.run(tmp_path, monkeypatch, method="variable_wo_plw",
+                         signals=[(0, 30), (10, -200), (12, 30)])
+        feed_in = flows[("GC_GC1_PV", "GC_GC1_feed_in")]
+        assert max(feed_in[40:48]) == pytest.approx(0, abs=1e-3)
+        assert min(feed_in[48:56]) > 70
+
+    def test_only_pv_feeds_in(self, tmp_path, monkeypatch):
+        # no path from grid supply or storage to the feed-in sink, feed-in limited by PV
+        flows = self.run(tmp_path, monkeypatch)
+        assert [i for i, o in flows if o == "GC_GC1_feed_in"] == ["GC_GC1_PV"]
+        generation = [100 if pv else 0 for pv in self.PV_STEPS]
+        feed_in = flows[("GC_GC1_PV", "GC_GC1_feed_in")]
+        assert all(f <= g + 1e-6 for f, g in zip(feed_in, generation))
+
+    def test_storage_covers_own_load(self, tmp_path, monkeypatch):
+        # battery charged from PV discharges into the load peak at 18:00 (time steps 72-75)
+        flows = self.run(tmp_path, monkeypatch, capacity_charge_weight=1,
+                         capacity_charge_peak=True)
+        discharge = flows[("Stationary_BAT1", "GC_GC1")]
+        assert sum(discharge[72:76]) > 20
+        assert max(flows[("GC_GC1_source", "GC_GC1")]) < 60 - 5
+
+
 class TestObjectiveRates:
     def run(self, tmp_path, weights, rates=None):
         pytest.importorskip("oemof.solph")
@@ -549,6 +660,23 @@ class TestGetGcRates:
             load_price_sheet(), "default_grid_operator", "MV", 2e5, {"energy_charges": 1})
         assert rates["capacity_charge"] == 0
 
+    def test_pv_feed_in_remuneration_from_tier(self):
+        # test price sheet: up to 10 / 40 / 100 kWp: 6.24 / 6.06 / 4.74 ct/kWh
+        price_sheet = load_price_sheet()
+        for pv_power, remuneration in [(0, 0), (5, 0.0624), (30, 0.0606), (100, 0.0474)]:
+            rates = oemof_objective.get_gc_rates(
+                price_sheet, "GC1", None, "MV", 2e5, self.WEIGHTS, pv_power)
+            assert rates["feed_in_remuneration"] == pytest.approx(remuneration)
+        # above highest tier: no remuneration
+        with pytest.warns(UserWarning, match="200"):
+            rates = oemof_objective.get_gc_rates(
+                price_sheet, "GC1", None, "MV", 2e5, self.WEIGHTS, 200)
+        assert rates["feed_in_remuneration"] == 0
+        # part of energy charges: not needed with weight 0
+        rates = oemof_objective.get_gc_rates(
+            price_sheet, "GC1", None, "MV", 2e5, {"energy_charges": 0}, 30)
+        assert rates["feed_in_remuneration"] == 0
+
     def test_fallbacks(self):
         with pytest.warns(UserWarning, match="MV"):
             rates = self.get_rates(load_price_sheet(), None, None, 2e5)
@@ -673,9 +801,21 @@ class TestReadObjective:
         assert settings["GC1"]["stationary_storage_sizing"] == {
             "weight": 1, "min_capacity_kWh": 0, "max_capacity_kWh": None}
 
+    def test_grid_feed_in_source(self, tmp_path):
+        # optional, default direct_pv_only, can be overridden per GC
+        objective = deepcopy(TEMPLATE)
+        del objective["grid_feed_in_source"]
+        objective["gc_overrides"] = [{"gcs": ["GC2"], "grid_feed_in_source": {"value": "none"}}]
+        settings = oemof_objective.read_objective(
+            write_objective(tmp_path, objective), ["GC1", "GC2"])
+        assert settings["GC1"]["grid_feed_in_source"] == {"value": "direct_pv_only"}
+        assert settings["GC2"]["grid_feed_in_source"] == {"value": "none"}
+
     def test_unknown_entries_warn(self, tmp_path):
         objective = deepcopy(TEMPLATE)
         objective["grid_conection"] = {"weight": 1}
+        # entry of former format
+        objective["feed_in_remuneration"] = {"weight": 1}
         objective["energy_charges"]["wieght"] = 2
         # storage sizing is switched by its weight
         objective["stationary_storage_sizing"]["optimize_capacity"] = True
@@ -687,7 +827,8 @@ class TestReadObjective:
         with pytest.warns(UserWarning) as record:
             oemof_objective.read_objective(path, ["GC1"])
         msg = " ".join(str(w.message) for w in record)
-        for unknown in ["grid_conection", "energy_charges.wieght", "capacity_chrge",
+        for unknown in ["grid_conection", "feed_in_remuneration", "energy_charges.wieght",
+                        "capacity_chrge",
                         "capacity_charge.weigth", "stationary_storage_sizing.optimize_capacity"]:
             assert unknown in msg
 
@@ -735,6 +876,7 @@ class TestReadObjective:
         ("stationary_storage_sizing", "min_capacity_kWh", -5),
         ("stationary_storage_sizing", "max_capacity_kWh", -5),
         ("stationary_storage_balanced", "value", 1),
+        ("grid_feed_in_source", "value", "all"),
     ])
     def test_invalid_values_abort(self, tmp_path, entry, field, value):
         objective = deepcopy(TEMPLATE)
