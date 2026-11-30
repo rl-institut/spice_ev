@@ -19,10 +19,27 @@ Template:
 
 ## [unreleased]
 
+### Added
+- new strategy oemof_solph: plans charging of the whole simulated period with a linear optimization (oemof.solph, solver set by `SOLVER`), depots only, one optimization per group of GCs coupled by vehicles, aborts if a vehicle would reach negative SoC
+- oemof_solph: objective from mandatory `oemof_objective.json` (strategy option `oemof_objective` or `oemof_objective_path`): cost components selected and weighted per GC (`gc_overrides`), net (without VAT) and annualized
+- oemof_solph: `electricity_costs_method` (`fixed_wo_plw`, `fixed_w_plw`, `variable_wo_plw`, `variable_w_plw`), energy prices from cost parameter file and price signals (in ct/kWh), price components of the price signals per GC from strategy option `oemof_price_components` (set by SimBA)
+- oemof_solph: capacity charge (RLM only) on overall peak or on peak inside peak load windows (strategy option `time_windows`), fallback `PEAK_POWER_COST` on GCs without cost on the overall peak
+- oemof_solph: power dependent capex of grid connection (`grid_connection`) and stationary storage sizing (`stationary_storage_sizing`) with rates from strategy option `oemof_objective_rates` (computed by SimBA)
+- oemof_solph: `grid_feed_in_source` (`direct_pv_only`: only PV surplus is fed in, remuneration min(r, p(t)); `none`: no feed-in), PV curtailment in the plan
+- oemof_solph: `stationary_storage_balanced`; sized storage always balanced, optimized capacity set on the battery and stored in `storage_capacities`
+- oemof_solph: desired SoC penalty and auxiliary flow cost scaled per GC group to the annualized objective (`DESIRED_SOC_PENALTY_FACTOR`, `AUX_FLOW_COST_FACTOR`)
+- oemof_solph: billing type (RLM/SLP) from estimated grid import (local generation not subtracted) with the 100,000 kWh rule of the cost calculation, warning if the planned grid import implies another billing type or (`*_wo_plw`) the utilization time is below 2500 h/a
+- example `examples/configs/simulate_oemof.cfg` with `examples/data/oemof_objective.json`
+- documentation of oemof_solph, its strategy options and the file format of `oemof_objective.json`
+- `Battery.set_capacity`: change capacity, scaling (dis)charging curve with it
+- `costs.get_fee_type` and `costs.find_pv_feed_in_charge`: one implementation of the 100,000 kWh rule and the PV feed-in tiers
 ### Changed
-- oemof_solph: objective from mandatory `oemof_objective.json` (strategy option `oemof_objective`), energy prices from cost parameter file instead of GC cost signals (net, annualized, weighted per GC)
-- oemof_solph: desired SoC penalty and auxiliary flow cost scaled per GC group to the annualized objective (`DESIRED_SOC_PENALTY_FACTOR`)
-- oemof_solph: billing type (RLM/SLP) from estimated grid import (local generation not subtracted) with the 100,000 kWh rule of the cost calculation, warning if the planned grid import implies another billing type
+- distributed: sub-strategies only know the GCs of their station type (with their CS, batteries and PV); oemof_solph only as `strategy_deps` and only without opportunity stations; storage capacity optimized by a sub-strategy is taken over
+- stationary batteries with capacity 0 in the scenario are skipped with a warning
+- vehicle types without discharge curve discharge with constant maximum charging power
+- simulate.py: cost parameter file passed to the strategy (`cost_parameters_file`)
+- report: SoC 0 of connected vehicles no longer replaced
+- peak_load_window: events and GCs unknown to the strategy (e.g. as sub-strategy of distributed) are ignored
 
 ## [1.1.0] - Update - 2024-02-11
 
