@@ -29,6 +29,8 @@ stationary batteries, V2G or local generation.
 +--------------------------+-----------------------------+-------------------------------+-------------------------------+
 | Flex window              | x                           | x                             |  x                            |
 +--------------------------+-----------------------------+-------------------------------+-------------------------------+
+| oemof_solph              | x                           | x                             |  x                            |
++--------------------------+-----------------------------+-------------------------------+-------------------------------+
 | Distributed              | x                           | x                             |  x                            |
 +--------------------------+-----------------------------+-------------------------------+-------------------------------+
 
@@ -99,6 +101,244 @@ If not all vehicles can be charged during the time windows where charging is enc
 charged in non-charging windows. The remaining energy consumption of the entire fleet is balanced out across all
 non-charging windows to keep power peaks as low as possible.
 
+.. _oemof_solph:
+
+oemof_solph
+-----------
+Unlike the other strategies, oemof_solph does not decide step by step. At the start of the simulation it plans the
+charging of the whole simulated period with a linear program (LP), built with
+`oemof.solph <https://oemof-solph.readthedocs.io>`_ and solved with the solver set in the strategy option `SOLVER`
+(default: cbc). All vehicle events, fixed loads, local generation and price signals are known in advance (perfect
+foresight). During the simulation, vehicles and stationary batteries follow their planned SOC. The strategy needs the
+Python package `oemof.solph` and the solver to be installed, and an objective file
+(:ref:`oemof_objective.json <oemof_objective>`) that selects and weights the cost components of the objective. The
+strategy options are listed in :ref:`strategy options of oemof_solph <oemof_strategy_options>`.
+
+- **Depots only:** charging at opportunity stations is not modeled. If a charging station ID ends in `_opps`, the
+  simulation aborts.
+- **Charging curves** of vehicles and stationary batteries must be constant up to at most one break point and may
+  decrease linearly above it.
+- **V2G** vehicles may discharge (limited like in the simulation) to supply the load at their own grid connector.
+
+Grid connector groups
+^^^^^^^^^^^^^^^^^^^^^
+Grid connectors (GCs) are only coupled by vehicles that charge at more than one of them. The strategy splits the
+scenario into independent groups of GCs and solves one LP per group. Groups without vehicles and stationary batteries
+are not optimized. The settings of the objective file apply per GC, the technical terms (desired SOC penalty, cost of
+auxiliary flows) per group. If a vehicle charges at several GCs with different settings, the LP shifts its charging to
+where price × weight is lower.
+
+Desired SOC and negative SOC
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+The desired SOC at departure is a soft constraint: each kWh missing at departure is penalized. The penalty is higher
+than the largest saving one kWh less of charging can bring, so the desired SOC is only missed if it can't be reached
+physically. It is computed per GC group:
+
+.. code-block:: none
+
+    penalty = max(DESIRED_SOC_PENALTY,
+                  DESIRED_SOC_PENALTY_FACTOR * max over GCs of the group
+                      (annual_factor * c_energy_max + C_kW / Δt + c_storage_kWh))
+
+`c_energy_max` is the highest weighted energy price of the GC in €/kWh, `C_kW` the sum of its weighted rates in €/kW·a
+(capacity charge, grid connection or the fallback `PEAK_POWER_COST`; one kWh in a single time step of Δt hours is
+1/Δt kW of peak) and `c_storage_kWh` its weighted storage sizing rate in €/kWh·a. `DESIRED_SOC_PENALTY` (default 10
+€/kWh) is the lower bound, `DESIRED_SOC_PENALTY_FACTOR` (default 2) the safety margin. Much larger values worsen the
+numerical condition of the LP. The penalty is logged per group.
+
+Storages in oemof can't go below zero, so a plan with negative SOC is not possible. Instead of returning a wrong plan,
+the strategy aborts and logs the vehicles concerned, if
+
+- a vehicle consumes more than a full battery between two charging events,
+- a vehicle reaches negative SOC even when charging with full charging station power whenever it is connected
+  (standing time too short or initial SOC too low, GC power ignored), or
+- the LP has no solution (GC power too low to charge all vehicles in time).
+
+Objective
+^^^^^^^^^
+The objective follows the part of the annual total costs (`c_total_annual` of the cost calculation in
+`SimBA <https://rli-simba.readthedocs.io/en/latest/>`_) that the charging plan can influence. It is given in €/a and net: value added
+tax is not included. Energy related costs of the simulated period are extrapolated to one year with
+`annual_factor` = 365 days / simulated period, rates in €/kW·a and €/kWh·a are annual rates and are not scaled. Each
+cost component is multiplied with its `weight` from the objective file (per GC), weight 0 switches it off.
+
+.. code-block:: none
+
+    min   annual_factor · Σ_t Δt · Σ_GC [ p_GC(t) · P_GC(t) − min(r_GC, p_GC(t)) · P_feed-in,GC(t) ]   energy_charges
+        + Σ_GC capacity_charge_GC · P̂_GC   (*_w_plw: · P̂_GC,plw)                                     capacity_charge
+        + Σ_GC c_gc_GC · P̂_GC                                                                        grid_connection
+        + Σ_storage c_storage · E_storage                                                            stationary_storage_sizing
+        + penalty · Σ_i s_i  +  ε · Σ auxiliary flows  (+ PEAK_POWER_COST · P̂_GC as fallback)         technical terms
+
+    with p_GC(t) = procurement + commodity (+ virtual) + levies + concession fee + electricity tax
+
+`P_GC(t)` is the power drawn from the grid, `P̂_GC` its peak over all time steps, `P̂_GC,plw` its peak inside the peak
+load windows, `P_feed-in,GC(t)` the PV power fed into the grid, `E_storage` the capacity of a sized stationary storage
+and `s_i` the missing energy at departure `i`.
+
+.. list-table:: Cost components of the objective
+   :header-rows: 1
+
+   * - Component
+     - Rate
+     - Source
+   * - energy_charges
+     - energy price `p_GC(t)` in €/kWh, minus PV feed-in remuneration `min(r_GC, p_GC(t))`
+     - cost parameter file and price signals, see `electricity_costs_method` below
+   * - capacity_charge
+     - `capacity_charge_EUR/kW*a` (RLM only), on the overall peak or for `*_w_plw` on the peak inside the peak load
+       windows
+     - cost parameter file
+   * - grid_connection
+     - power dependent capex of grid connection and transformer incl. transformer maintenance in €/kW·a, on the
+       overall peak
+     - strategy option `oemof_objective_rates` (computed by SimBA)
+   * - stationary_storage_sizing
+     - capex per kWh of stationary storage incl. maintenance in €/kWh·a
+     - strategy option `oemof_objective_rates` (computed by SimBA)
+
+Technical terms:
+
+- **Auxiliary flows** (charging and discharging of batteries, charging station connections, PV curtailment) cost
+  ε = `AUX_FLOW_COST_FACTOR` (default 1e-4) × the lowest weighted energy price > 0 of the group (1 €/kWh if all energy
+  is free). This only prevents cycle charging and arbitrary curtailment.
+- **Fallback peak cost:** at a GC without any cost on its overall peak (e.g. weights 0, SLP and no grid connection, or
+  only a capacity charge inside peak load windows), the overall peak costs `PEAK_POWER_COST` (default 1 €/kW·a), so
+  that the LP does not create arbitrary peaks.
+
+electricity_costs_method
+^^^^^^^^^^^^^^^^^^^^^^^^
+The setting `electricity_costs_method` of the objective file defines where the energy prices come from and which peak
+the capacity charge applies to. It is independent of the cost calculation after the simulation
+(`cost_calculation_method_deps` in SimBA), so optimization and evaluation may use different methods. Both are logged
+per GC.
+
+.. list-table::
+   :header-rows: 1
+
+   * - electricity_costs_method
+     - energy prices per GC
+     - peak for capacity charge
+   * - fixed_wo_plw
+     - procurement (`power_procurement.charge`) and commodity (`grid_fee`) of the GC's grid operator, constant
+     - overall peak
+   * - fixed_w_plw
+     - as fixed_wo_plw
+     - peak inside peak load windows
+   * - variable_wo_plw
+     - price signals of the GC per time step, missing components from the cost parameter file
+     - overall peak
+   * - variable_w_plw
+     - as variable_wo_plw
+     - peak inside peak load windows
+
+In all cases levies, concession fee and electricity tax are added as constant rates from the cost parameter file. For
+`variable_*`:
+
+- The price signals of a GC (only cost type `fixed`, in ct/kWh as everywhere in SpiceEV) form its price series. Other
+  cost types abort the simulation. Time steps before the first price signal get the first price (with a warning). The
+  constant price `cost` of the GC is only used if it has no price signals at all. Without either, the fixed rates are
+  used.
+- In a direct SpiceEV call, the price series is taken as procurement price, commodity comes from the cost parameter
+  file. SimBA reports per GC which components (procurement, commodity) its price series contains, and the missing one
+  is taken from the cost parameter file. Virtual costs (SimBA) are part of the price series and only enter the
+  optimization, not the cost calculation.
+- Peak load windows: a time step belongs to a window if it starts inside it. The time windows file is set by the
+  strategy option `time_windows` (as for strategy peak_load_window) and is only needed for GCs with `*_w_plw` and a
+  capacity charge weight > 0, otherwise the simulation aborts. If the scenario year is not in the file, the year is
+  replaced.
+
+Billing assumptions
+^^^^^^^^^^^^^^^^^^^
+The rates of the cost parameter file depend on billing type and utilization time. Both are fixed per GC before the LP is
+built and are not modeled in the LP:
+
+- **RLM or SLP:** the annual grid import is estimated from the energy charged by vehicles at the GC (divided by the
+  charging efficiency) plus fixed loads, extrapolated to one year. Local generation is not subtracted: the billing type
+  depends on the grid import, and PV only lowers it if it is generated at the same time, which is unknown before the LP.
+  The estimate is an upper bound of the grid import. The billing type follows the 100,000 kWh rule of the cost
+  calculation (`costs.find_prices`). With SLP there is no capacity charge, the basic charge can't be influenced and is
+  left out, and the commodity charge comes from `grid_fee.SLP`. After solving, the planned grid import is checked
+  against the rule again. If it implies a different billing type, a warning is given per GC (no second run).
+- **Utilization time (RLM only):** always >= 2500 h/a, i.e. the rates of `grid_fee.RLM[">=2500_h/a"]`. This is correct
+  for `*_w_plw`. For `*_wo_plw`, a warning is given after solving if the planned utilization time (annual energy /
+  peak) is below 2500 h/a, the cost calculation then uses the other rates.
+- **Peak load windows:** for `*_w_plw` the conditions for the peak load window rule of the cost calculation are
+  assumed to be met. They are not checked.
+
+Grid operator and voltage level
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Rates are read per GC with its `grid_operator` and `voltage_level`, as in the cost calculation. A missing grid operator
+means `default_grid_operator`, a missing voltage level `MV` (with a warning). If the grid operator or a needed entry is
+missing in the cost parameter file or the time windows file, the simulation aborts, as long as the rate is needed
+(weight > 0).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Rate
+     - Path in cost parameter file `[grid_operator]`
+   * - commodity charge RLM
+     - `grid_fee.RLM[">=2500_h/a"]["commodity_charge_ct/kWh"][voltage_level]`
+   * - capacity charge RLM
+     - `grid_fee.RLM[">=2500_h/a"]["capacity_charge_EUR/kW*a"][voltage_level]`
+   * - commodity charge SLP
+     - `grid_fee.SLP["commodity_charge_ct/kWh"]["net_price"]`
+   * - procurement, levies, concession fee, electricity tax
+     - `power_procurement.charge`, `levies`, `concession_fee.charge`, `taxes.tax_on_electricity`
+   * - PV feed-in remuneration
+     - `feed-in_remuneration.PV`, tier by nominal PV power at the GC
+   * - peak load windows (time windows file)
+     - `[grid_operator][season][voltage_level]`
+
+Grid feed-in
+^^^^^^^^^^^^
+The setting `grid_feed_in_source` defines which sources may feed into the grid. Each value stands for a fixed layout of
+the energy system per GC:
+
+- `direct_pv_only` (default): local generation is on its own bus, from where it can supply the GC (own use, no costs),
+  be fed into the grid or be curtailed (cost ε). Grid supply, fixed loads, vehicles, V2G and stationary batteries are on
+  the GC bus, which has no feed-in. Only PV surplus is fed in.
+- `none`: as `direct_pv_only`, but without feed-in. PV is used locally or curtailed.
+
+Feed-in earns `min(r, p(t))` per kWh, annualized and weighted with `energy_charges` (shared weight). `r` is the PV
+remuneration of the tier of the nominal PV power at the GC (sum of PV plants with this GC as parent), `p(t)` the energy
+price of the GC. So feeding in PV while drawing from the grid for own use never pays off, and with negative prices PV is
+used locally or curtailed. A GC with local generation but without PV nominal power gets no remuneration (warning).
+Feed-in is limited by the GC power. Stationary batteries and V2G may discharge to supply the load at their GC, but can't
+feed into the grid.
+
+Stationary storage
+^^^^^^^^^^^^^^^^^^
+- **Balanced:** with `stationary_storage_balanced`, the content of stationary storages at the end of the simulation
+  equals the initial content (oemof `balanced`). This keeps the LP from emptying the storage towards the end. Vehicle
+  batteries are never balanced (vehicles on the road at the end could make the LP infeasible), they keep the soft
+  desired SOC.
+- **Sizing:** with `stationary_storage_sizing` weight > 0 at a GC, the capacity of the stationary storage at this GC
+  is optimized (oemof `Investment`) within `min_capacity_kWh` and `max_capacity_kWh` (null: no upper limit), at cost
+  weight × rate from `oemof_objective_rates`. The given storage defines charging curve, efficiency and initial SOC.
+  Its charging curve is normalized to its capacity (C-rate) and scales with the optimized capacity. A sized storage is
+  always balanced (otherwise each built kWh would bring free initial energy), with a warning if
+  `stationary_storage_balanced` is false. If no storage is defined at the GC, a warning is given and the GC is computed
+  without storage.
+- **Result:** the optimized capacity is set on the battery (with its charging curve) and used in the simulation and
+  its results. It is also stored in the strategy attribute `storage_capacities` (battery ID: capacity), from where
+  SimBA reads it. An optimized capacity of 0 kWh means no storage. A battery with capacity 0 in the scenario file is
+  skipped with a warning.
+
+Known limitations
+^^^^^^^^^^^^^^^^^
+- **Fixed capex of storage** (`capex_fix`) is not part of the objective (it would need a binary variable, MILP). The LP
+  may choose small storages that would not pay off with the fixed costs.
+- **Battery degradation** is not priced. With variable prices, V2G or stationary storage, the LP may cycle batteries
+  for arbitrage, limited only by ε and efficiencies.
+- **Representative period:** the peaks are those of the simulated period, but are priced with annual rates. The
+  simulated period must be representative for the annual peak.
+- **No feed-in from storage or V2G in the plan:** if the simulation deviates from the plan and batteries feed in
+  anyway, the cost calculation still remunerates it.
+- **Curtailment only in the plan:** the simulation does not curtail PV. Curtailed energy in the plan is fed in or used
+  in the simulation.
+
 Distributed
 -----------
 This strategy uses different charging strategies at different grid connectors. A differentiation is made between depot
@@ -108,6 +348,12 @@ sites with a limited number of charging stations the vehicles are prioritized as
 connect in the current and future time steps are collected and ranked by their SOC. The vehicle(s) with lowest SOC are
 loaded first until their desired SOC is reached or the vehicle departs. As soon as the charging station is available
 again, the process is repeated.
+
+The sub-strategies are set with the strategy options `strategy_deps` and `strategy_opps`, their options with
+`strategy_options_deps` and `strategy_options_opps`. Each sub-strategy only knows the GCs of its station type, with
+their charging stations, stationary batteries and PV plants. :ref:`oemof_solph <oemof_solph>` can only be used as
+`strategy_deps`, and only if the scenario has no opportunity charging stations. A storage capacity optimized by
+oemof_solph is taken over for the batteries of distributed.
 
 .. image:: _files/example_strategies.png
    :width: 80 %

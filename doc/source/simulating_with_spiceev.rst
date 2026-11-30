@@ -233,6 +233,65 @@ stationary batteries or V2G, you need to set the target SOC parameter of the bat
     +---------------------+----------------------------+---------------------------------------------------------+-------------+--------------+---------------------+--------------+------------------+---------------------+------------------+-----------------+
 
 
+.. _oemof_strategy_options:
+
+**Strategy options of oemof_solph**
+
+The strategy :ref:`oemof_solph <oemof_solph>` has its own options. Technical parameters are not part of the objective
+file.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Default
+     - Explanation
+   * - oemof_objective
+     - (must be set)
+     - Path to the :ref:`objective file <oemof_objective>`. SimBA passes it as `oemof_objective_path`, which is
+       accepted as well.
+   * - cost_parameters_file
+     - None
+     - Cost parameter file (command line option `-cp`), source of all energy prices and the capacity charge. Needed if
+       `energy_charges` has weight > 0 at any GC. SimBA passes it as `cost_parameters_path`, which is accepted as well.
+   * - time_windows
+     - None
+     - Path to the time windows file (as for strategy peak_load_window). Needed for GCs with `*_w_plw` and capacity
+       charge weight > 0.
+   * - DESIRED_SOC_PENALTY
+     - 10
+     - Lower bound of the penalty per kWh missing at departure in €/kWh
+   * - DESIRED_SOC_PENALTY_FACTOR
+     - 2
+     - Safety margin of the penalty above the largest saving per kWh
+   * - PEAK_POWER_COST
+     - 1
+     - Fallback cost of the overall peak in €/kW·a at GCs without other cost on it
+   * - AUX_FLOW_COST_FACTOR
+     - 1e-4
+     - Cost of auxiliary flows as fraction of the lowest energy price
+   * - SOLVER
+     - cbc
+     - Solver used by oemof.solph (must be installed)
+
+Example call with the example objective file `examples/data/oemof_objective.json` and the price sheet
+`examples/data/price_sheet.json`::
+
+    python simulate.py --config examples/configs/simulate_oemof.cfg
+
+The option `oemof_objective_rates` (capex rates of the components `grid_connection` and `stationary_storage_sizing`
+per GC) is computed and set by SimBA, which has the cost model for investments. Setting it in a direct SpiceEV call is
+possible, but not intended (developer feature). It can only be set in a configuration file or in Python (options of
+`Scenario.run`), not on the command line::
+
+    strategy_option = [["oemof_objective_rates", {"GC1": {"grid_connection": 3.2, "stationary_storage_sizing": 25.0}}]]
+
+Rates are net and annual: `grid_connection` in €/kW·a, `stationary_storage_sizing` in €/kWh·a, values >= 0. Unknown GC
+IDs or entries are ignored with a warning. If a capex component has weight > 0 at a GC and the option has no rate for
+this GC, the simulation aborts. Rates of components with weight 0 are ignored. Similarly, SimBA sets the internal
+option `oemof_price_components` (price components contained in the price signals per GC, see
+:ref:`oemof_solph <oemof_solph>`).
+
 .. _file_formats:
 
 Input and output file formats
@@ -299,6 +358,93 @@ simulate.py
 **Input**
 
 - Scenario (JSON): The `scenario.json` is created by the `generate` scripts.
+- Objective file (JSON, strategy oemof_solph only): see below.
+
+.. _oemof_objective:
+
+**Objective file of oemof_solph (oemof_objective.json)**
+
+The objective file selects and weights the cost components of the :ref:`oemof_solph <oemof_solph>` objective. It
+contains no cost rates: those come from the cost parameter file, the price signals and (for capex components) the
+strategy option `oemof_objective_rates`. The file has the same format for SimBA and SpiceEV. Example
+(`examples/data/oemof_objective.json`, `info` texts shortened):
+
+.. code-block:: json
+
+    {
+        "electricity_costs_method": {"value": "fixed_wo_plw", "info": "..."},
+        "energy_charges": {"weight": 1, "info": "..."},
+        "capacity_charge": {"weight": 1, "info": "..."},
+        "grid_feed_in_source": {"value": "direct_pv_only", "info": "..."},
+        "stationary_storage_balanced": {"value": true, "info": "..."}
+    }
+
+Settings have the form `{"value": ..., "info": ...}`, cost components `{"weight": ..., "info": ...}`. `info` is only a
+description for the user and optional everywhere. Weight 0 switches a component off.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Entry
+     - Fields
+     - Description
+   * - electricity_costs_method
+     - value (required): fixed_wo_plw, fixed_w_plw, variable_wo_plw, variable_w_plw
+     - Source of energy prices and peak relevant for the capacity charge
+   * - energy_charges
+     - weight (required), >= 0
+     - Procurement, commodity (and virtual for `variable_*`) costs, levies, concession fee and electricity tax per
+       kWh, minus PV feed-in remuneration
+   * - capacity_charge
+     - weight (required), >= 0
+     - Capacity charge (RLM only) on the overall peak, for `*_w_plw` on the peak inside peak load windows
+   * - stationary_storage_balanced
+     - value (required): true, false
+     - Content of stationary storages at the end of the simulation equals the initial content
+   * - grid_feed_in_source
+     - value (optional, default direct_pv_only): direct_pv_only, none
+     - Which sources may feed into the grid: PV surplus only, or none
+   * - grid_connection
+     - weight (optional, default 0), >= 0
+     - Power dependent capex of grid connection and transformer incl. transformer maintenance. Intended for SimBA
+       only: weight > 0 needs `oemof_objective_rates`.
+   * - stationary_storage_sizing
+     - weight (optional, default 0), min_capacity_kWh (default 0), max_capacity_kWh (default null: no upper limit)
+     - Weight > 0 optimizes the capacity of the existing stationary storage at the GC, weight 0 keeps the given
+       capacity. Intended for SimBA only: weight > 0 needs `oemof_objective_rates`.
+   * - gc_overrides
+     - list of rules (optional)
+     - Settings per GC, see below
+
+The capex components `grid_connection` and `stationary_storage_sizing` are optional because SpiceEV has no cost model
+for investments: their rates are computed by SimBA. A SpiceEV objective file does not need to contain them.
+
+Checks: the file is required for oemof_solph. Missing required entries or fields abort the simulation with a list of
+what is missing (set `"weight": 0` to ignore a component on purpose). Invalid values (e.g. unknown method, negative
+weight, `min_capacity_kWh` above `max_capacity_kWh`) abort the simulation as well. Unknown entries (e.g. typos) are
+ignored with a warning.
+
+`gc_overrides` sets entries for single GCs or groups of GCs differently. Each rule names its GC IDs in `gcs` and the
+entries to change. All entries except `gc_overrides` can be overridden, partially: a rule only changes the fields it
+names. Rules are applied in order, so for the same field a later rule wins. GC IDs not in the scenario give a warning,
+so the same file works for smaller scenarios. The effective settings per GC are logged. GC IDs are the grid connector
+IDs of the scenario (in SimBA: the names of the electrified stations).
+
+.. code-block:: json
+
+    {
+        "gc_overrides": [
+            {
+                "gcs": ["GC1", "GC3"],
+                "stationary_storage_sizing": {"weight": 1, "max_capacity_kWh": 5000}
+            },
+            {
+                "gcs": ["GC2"],
+                "electricity_costs_method": {"value": "variable_w_plw"},
+                "capacity_charge": {"weight": 0}
+            }
+        ]
+    }
 
 **Output (optional)**
 
