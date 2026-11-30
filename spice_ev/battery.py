@@ -44,6 +44,21 @@ class Battery():
 
         self.EPS = 1e-5 / self.capacity
 
+    def set_capacity(self, capacity):
+        """ Set new capacity, scale (un)loading curve with it (same power per kWh).
+
+        :param capacity: new capacity in kWh
+        :type capacity: numerical
+        """
+        factor = capacity / self.capacity
+        self.loading_curve = LoadingCurve([(s, p * factor) for s, p in self.loading_curve.points])
+        self.unloading_curve = LoadingCurve(
+            [(s, p * factor) for s, p in self.unloading_curve.points])
+        self.capacity = capacity
+        # capacity 0: keep EPS (SoC can't change)
+        if capacity > 0:
+            self.EPS = 1e-5 / capacity
+
     def load(self, timedelta, max_power=None, target_soc=None, target_power=None):
         """ Adjust SoC, return average charging power for given timedelta and max charging power.
 

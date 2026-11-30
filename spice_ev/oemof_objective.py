@@ -347,5 +347,10 @@ def read_objective(path, gc_ids):
             for entry, fields in entries.items():
                 gc_settings.get(gc_id, dict()).get(entry, dict()).update(fields)
     for gc_id, gc_setting in gc_settings.items():
+        sizing = gc_setting["stationary_storage_sizing"]
+        if sizing["max_capacity_kWh"] is not None and (
+                sizing["min_capacity_kWh"] > sizing["max_capacity_kWh"]):
+            raise ValueError(f"oemof_objective: GC {gc_id}: stationary_storage_sizing "
+                             f"min_capacity_kWh above max_capacity_kWh")
         logging.info(f"oemof_objective: GC {gc_id} settings {gc_setting}")
     return gc_settings

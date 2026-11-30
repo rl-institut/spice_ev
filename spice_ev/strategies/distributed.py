@@ -54,6 +54,11 @@ class Distributed(strategy.Strategy):
             filter_components("opps"), start_time, **strat_options_opps)
         self.strat_deps = strategy.class_from_str(strat_deps)(
             filter_components("deps"), start_time, **strat_options_deps)
+        # storage capacity optimized by sub-strategy (oemof_solph): set on own batteries,
+        # which are passed to the sub-strategies in step
+        for sub_strat in [self.strat_opps, self.strat_deps]:
+            for b_id, capacity in getattr(sub_strat, "storage_capacities", dict()).items():
+                self.world_state.batteries[b_id].set_capacity(capacity)
 
         # adjust foresight for vehicle events (known one hour in advance)
         self.ARRIVAL_HORIZON = datetime.timedelta(hours=1)

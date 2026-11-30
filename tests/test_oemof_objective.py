@@ -492,6 +492,84 @@ class TestOemofSolphBalancedStorage:
         assert strat.world_state.vehicles["bus_0"].battery.soc < 0.9 - 0.1
 
 
+class TestOemofSolphStorageSizing:
+    def run(self, tmp_path, rate, sizing=None, scenario_json=None, strategy="oemof_solph"):
+        # returns scenario after simulation (storage sizing with weight 1 and given rate)
+        pytest.importorskip("oemof.solph")
+        objective = deepcopy(TEMPLATE)
+        objective["stationary_storage_sizing"].update(dict({"weight": 1}, **(sizing or dict())))
+        s = scenario.Scenario(scenario_json or get_battery_scenario(), tmp_path)
+        s.run(strategy, {
+            "oemof_objective": write_objective(tmp_path, objective),
+            "cost_parameters_file": PRICE_SHEET_PATH,
+            "oemof_objective_rates": {"GC1": {"stationary_storage_sizing": rate}},
+            "strategy_deps": "oemof_solph",
+        })
+        assert s.step_i == s.n_intervals
+        return s
+
+    def test_higher_storage_price_gives_smaller_storage(self, tmp_path):
+        # cheap storage shaves the peak (40 kW at C-rate 0.5 needs 80 kWh), expensive none
+        cheap = self.run(tmp_path, 1)
+        expensive = self.run(tmp_path, 1e4)
+        cheap_capacity = cheap.strat.storage_capacities["BAT1"]
+        assert cheap_capacity > 40
+        assert expensive.strat.storage_capacities["BAT1"] == pytest.approx(0, abs=1e-3)
+        # set on battery, simulation follows the plan
+        assert cheap.strat.world_state.batteries["BAT1"].capacity == pytest.approx(cheap_capacity)
+        assert max(cheap.totalLoad["GC1"]) < 25
+        assert max(expensive.totalLoad["GC1"]) == pytest.approx(60, abs=0.1)
+
+    def test_bounds_respected(self, tmp_path):
+        s = self.run(tmp_path, 1e4, {"min_capacity_kWh": 150})
+        assert s.strat.storage_capacities["BAT1"] == pytest.approx(150)
+        # upper bound: power scales with capacity (C-rate 0.5 -> 15 kW)
+        s = self.run(tmp_path, 1, {"max_capacity_kWh": 30})
+        battery = s.strat.world_state.batteries["BAT1"]
+        assert battery.capacity == pytest.approx(30)
+        assert battery.loading_curve.max_power == pytest.approx(15)
+        assert max(s.totalLoad["GC1"]) == pytest.approx(60 - 15, abs=0.1)
+
+    def test_curve_shape_kept(self, tmp_path):
+        # constant 0.5 C up to SoC 0.2, then down to 0.1 C at full; 20 kWh max (10 kW)
+        # shaving 10 kW for 1 h needs SoC above 0.5: charging power falls above SoC 0.2
+        scenario_json = get_battery_scenario()
+        scenario_json["components"]["batteries"]["BAT1"]["charging_curve"] = [
+            [0, 50], [0.2, 50], [1, 10]]
+        s = self.run(tmp_path, 1, {"max_capacity_kWh": 20}, scenario_json)
+        battery = s.strat.world_state.batteries["BAT1"]
+        assert battery.loading_curve.points == [(0, 10), (0.2, 10), (1, 2)]
+        # charging power in plan limited by scaled curve at SoC after time step
+        plan = s.strat.batteries["stationary"]["BAT1"]
+        assert max(plan) > 0.5
+        for previous, soc in zip(plan, plan[1:]):
+            power = (soc - previous) * 20 * 4 / 0.95
+            limit = 10 if soc <= 0.2 else 10 - (soc - 0.2) / 0.8 * 8
+            assert power <= limit + 1e-3
+
+    def test_gc_without_storage_warns(self, tmp_path):
+        scenario_json = get_battery_scenario()
+        del scenario_json["components"]["batteries"]
+        with pytest.warns(UserWarning, match="GC1.*no stationary storage"):
+            s = self.run(tmp_path, 1, scenario_json=scenario_json)
+        assert s.strat.storage_capacities == dict()
+
+    def test_min_above_max_aborts(self, tmp_path):
+        with pytest.raises(ValueError, match="min_capacity_kWh"):
+            self.run(tmp_path, 1, {"min_capacity_kWh": 50, "max_capacity_kWh": 30})
+
+    def test_distributed_simulates_optimized_capacity(self, tmp_path):
+        # distributed simulates its own battery copies: capacity must reach them
+        scenario_json = get_battery_scenario()
+        scenario_json["components"]["charging_stations"] = {
+            "GC1_deps": {"max_power": 50, "min_power": 0, "parent": "GC1"}}
+        s = self.run(tmp_path, 1, {"max_capacity_kWh": 30}, scenario_json, "distributed")
+        battery = s.strat.world_state.batteries["BAT1"]
+        assert battery.capacity == pytest.approx(30)
+        assert max(s.batteryLevels["BAT1"]) <= 30 + 1e-3
+        assert max(s.totalLoad["GC1"]) == pytest.approx(60 - 15, abs=0.1)
+
+
 class TestObjectiveRates:
     def run(self, tmp_path, weights, rates=None):
         pytest.importorskip("oemof.solph")

@@ -67,6 +67,8 @@ class OemofSolph(Strategy):
         self.start_time = start_time
         # precomputed SoC per battery and time step
         self.batteries = {"stationary": dict(), "vehicle": dict()}
+        # optimized capacity per stationary battery ID (storage sizing only), read by SimBA
+        self.storage_capacities = dict()
 
         n_intervals = kwargs["n_intervals"]
         if n_intervals == 0:
@@ -419,6 +421,20 @@ class OemofSolph(Strategy):
                 # no cost term on overall peak (also with only capacity charge in windows)
                 info["peak_cost"] = self.PEAK_POWER_COST
                 peak_cost_info += f", fallback peak power cost {self.PEAK_POWER_COST} €/kW·a"
+            # storage sizing: capacity of existing storage optimized (€/kWh·a, annual rate)
+            sizing = settings["stationary_storage_sizing"]
+            has_storage = any(b.parent == gc_id for b in self.world_state.batteries.values())
+            info["sizing"] = sizing["weight"] > 0 and has_storage
+            info["storage_cost"] = (
+                capex_rates[gc_id]["stationary_storage_sizing"] * sizing["weight"]
+                if info["sizing"] else 0)
+            if sizing["weight"] > 0 and not has_storage:
+                warnings.warn(f"oemof: GC {gc_id}: stationary_storage_sizing active, but no "
+                              f"stationary storage at this GC, computed without storage")
+            if info["sizing"]:
+                peak_cost_info += (
+                    f", storage sizing {info['storage_cost']:.2f} €/kWh·a (weighted) within "
+                    f"{sizing['min_capacity_kWh']} to {sizing['max_capacity_kWh']} kWh")
             logging.info(
                 f"oemof: GC {gc_id}: method {method} (cost calculation {cost_method}), "
                 f"grid operator {rates['grid_operator']}, voltage level {rates['voltage_level']}, "
@@ -474,6 +490,7 @@ class OemofSolph(Strategy):
             penalty = max(self.DESIRED_SOC_PENALTY, self.DESIRED_SOC_PENALTY_FACTOR * max(
                 np.max(gc_update[gc_id]["cost"]) + self.ts_per_hour * (
                     gc_update[gc_id]["peak_cost"] + gc_update[gc_id]["window_peak_cost"])
+                + gc_update[gc_id]["storage_cost"]
                 for gc_id in group["gcs"]))
             # all energy free: relative to 1 €/kWh
             positive_costs = energy_costs[energy_costs > 0]
@@ -540,31 +557,55 @@ class OemofSolph(Strategy):
 
             # battery model -> (battery type, battery ID, capacity)
             storage_info = dict()
+            # sized stationary batteries:
+            # battery model -> (battery ID, GC bus, C-rate, charging curve parameters)
+            sized_storages = dict()
             # stationary batteries
             for b_id in group["batteries"]:
                 battery = self.world_state.batteries[b_id]
                 battery_parameters = get_battery_parameters(battery.loading_curve)
+                sized = None
+                if gc_update[battery.parent]["sizing"]:
+                    # capacity as investment, power scales with it (C-rate of given curve)
+                    sizing = gc_settings[battery.parent]["stationary_storage_sizing"]
+                    c_rate = battery_parameters["power"] / battery.capacity
+                    max_capacity = sizing["max_capacity_kWh"]
+                    capacity = solph.Investment(
+                        ep_costs=gc_update[battery.parent]["storage_cost"],
+                        minimum=sizing["min_capacity_kWh"],
+                        maximum=float("inf") if max_capacity is None else max_capacity)
+                    flow_capacity = solph.Investment()
+                    # oemof forbids charging curve with investment: own constraint below
+                    power_kwargs = {"invest_relation_input_capacity": c_rate,
+                                    "invest_relation_output_capacity": c_rate}
+                    sized = (b_id, gcs[battery.parent], c_rate, battery_parameters)
+                else:
+                    capacity = battery.capacity
+                    flow_capacity = battery_parameters["power"]
+                    power_kwargs = {
+                        "constant_soc_until": battery_parameters["until"],
+                        "fraction_saturation_charging": battery_parameters["end_p"]}
                 battery_model = solph.components.GenericStorage(
                     label=f"Stationary_{b_id}",
-                    nominal_capacity=battery.capacity,
+                    nominal_capacity=capacity,
                     initial_storage_level=battery.soc,
                     # balanced: content at end of simulation = initial content
                     balanced=gc_settings[battery.parent]["stationary_storage_balanced"]["value"],
                     inflow_conversion_factor=battery.efficiency,
                     outflow_conversion_factor=battery.efficiency,
-                    # next two parameters are charging curve
-                    constant_soc_until=battery_parameters["until"],
-                    fraction_saturation_charging=battery_parameters["end_p"],
                     inputs={gcs[battery.parent]: solph.Flow(
-                        nominal_capacity=battery_parameters["power"],
+                        nominal_capacity=flow_capacity,
                         variable_costs=aux_flow_cost,  # avoid cycle charging
                     )},
                     outputs={gcs[battery.parent]: solph.Flow(
-                        nominal_capacity=battery_parameters["power"],
+                        nominal_capacity=flow_capacity,
                     )},
+                    **power_kwargs,
                 )
                 es.add(battery_model)
                 storage_info[battery_model] = ("stationary", b_id, battery.capacity)
+                if sized:
+                    sized_storages[battery_model] = sized
 
             # vehicles: bus with battery and driving sink
             street = solph.components.Sink(label="driving", inputs=dict())
@@ -660,14 +701,33 @@ class OemofSolph(Strategy):
             root_logger.setLevel(max(log_level, logging.INFO))
             try:
                 model = solph.Model(es)
-                storage_content = model.GenericStorageBlock.storage_content
                 model.desired_soc_shortfall = po.Var(
                     range(len(desired_socs)), within=po.NonNegativeReals)
+                # vehicle batteries never sized: content in GenericStorageBlock
                 model.desired_soc_constraint = po.Constraint(
                     range(len(desired_socs)),
                     rule=lambda m, i: (
-                        storage_content[desired_socs[i][0], desired_socs[i][1]]
+                        m.GenericStorageBlock.storage_content[
+                            desired_socs[i][0], desired_socs[i][1]]
                         + m.desired_soc_shortfall[i] >= desired_socs[i][2]))
+                # charging curve of sized storages: oemof's SoC dependent charge limit with
+                # power = C-rate * capacity (linear in capacity)
+                curve_storages = [
+                    battery_model for battery_model, (_, _, _, params) in sized_storages.items()
+                    if params["until"] is not None]
+
+                def sized_charge_limit_rule(m, battery_model, t):
+                    _, gc_bus, c_rate, params = sized_storages[battery_model]
+                    block = m.GenericInvestmentStorageBlock
+                    # relative power decrease per SoC above break point
+                    slope = (1 - params["end_p"]) / (1 - params["until"])
+                    return (
+                        m.flow[gc_bus, battery_model, t]
+                        <= c_rate * (slope + params["end_p"]) * block.invest[battery_model, 0]
+                        - c_rate * slope * block.storage_content[battery_model, t + 1])
+
+                model.sized_charge_limit = po.Constraint(
+                    curve_storages, model.TIMESTEPS, rule=sized_charge_limit_rule)
                 # peak power drawn from each GC
                 model.gc_peak = po.Var(list(gcs.keys()), within=po.NonNegativeReals)
                 model.gc_peak_constraint = po.Constraint(
@@ -708,10 +768,26 @@ class OemofSolph(Strategy):
             # don't keep results: oemof objects can't be pickled (SimBA pickles scenario)
             results = solph.Results(model)
 
+            # optimized capacity: set on battery (with charging power), keep for SimBA
+            for battery_model, (b_id, _, _, _) in sized_storages.items():
+                capacity = po.value(model.GenericInvestmentStorageBlock.invest[battery_model, 0])
+                capacity = 0 if capacity < self.EPS else capacity
+                battery = self.world_state.batteries[b_id]
+                battery.set_capacity(capacity)
+                self.storage_capacities[b_id] = capacity
+                storage_info[battery_model] = ("stationary", b_id, capacity)
+                logging.info(f"oemof: GC {battery.parent}: storage {b_id} optimized capacity "
+                             f"{capacity:.1f} kWh")
+
             # save computed SoC
             for battery_model, values in results["storage_content"].items():
                 battery_type, b_id, capacity = storage_info[battery_model]
-                self.batteries[battery_type][b_id] = list(values / capacity)[1:]
+                if capacity > 0:
+                    self.batteries[battery_type][b_id] = list(values / capacity)[1:]
+                else:
+                    # no storage built: SoC unchanged
+                    self.batteries[battery_type][b_id] = [
+                        self.world_state.batteries[b_id].soc] * n_intervals
 
             # RLM rates assume utilization time >= 2500 h/a, cost calculation may differ
             for gc_id in gcs:
