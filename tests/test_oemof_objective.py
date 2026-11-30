@@ -493,11 +493,13 @@ class TestOemofSolphBalancedStorage:
 
 
 class TestOemofSolphStorageSizing:
-    def run(self, tmp_path, rate, sizing=None, scenario_json=None, strategy="oemof_solph"):
+    def run(self, tmp_path, rate, sizing=None, scenario_json=None, strategy="oemof_solph",
+            balanced=True):
         # returns scenario after simulation (storage sizing with weight 1 and given rate)
         pytest.importorskip("oemof.solph")
         objective = deepcopy(TEMPLATE)
         objective["stationary_storage_sizing"].update(dict({"weight": 1}, **(sizing or dict())))
+        objective["stationary_storage_balanced"]["value"] = balanced
         s = scenario.Scenario(scenario_json or get_battery_scenario(), tmp_path)
         s.run(strategy, {
             "oemof_objective": write_objective(tmp_path, objective),
@@ -553,6 +555,30 @@ class TestOemofSolphStorageSizing:
         with pytest.warns(UserWarning, match="GC1.*no stationary storage"):
             s = self.run(tmp_path, 1, scenario_json=scenario_json)
         assert s.strat.storage_capacities == dict()
+
+    def test_zero_capacity_battery_skipped(self, tmp_path):
+        # 0 kWh in the scenario JSON means no storage: sizing finds no storage at the GC
+        scenario_json = get_battery_scenario()
+        scenario_json["components"]["batteries"]["BAT1"]["capacity"] = 0
+        with pytest.warns(UserWarning) as record:
+            s = self.run(tmp_path, 1, scenario_json=scenario_json)
+        msg = " ".join(str(w.message) for w in record)
+        assert re.search("BAT1.*capacity 0", msg)
+        assert re.search("GC1.*no stationary storage", msg)
+        assert s.strat.world_state.batteries == dict()
+        assert max(s.totalLoad["GC1"]) == pytest.approx(60, abs=0.1)
+
+    def test_sized_storage_always_balanced(self, tmp_path):
+        # no load peak: unbalanced, every kWh built would bring 0.5 kWh free energy
+        scenario_json = get_battery_scenario(peak_load=20, soc=0.5)
+        with pytest.warns(UserWarning, match="GC1.*stationary_storage_balanced"):
+            s = self.run(tmp_path, 1, scenario_json=scenario_json, balanced=False)
+        assert s.strat.storage_capacities["BAT1"] == pytest.approx(0, abs=1e-3)
+        # with load peak: storage built, ends with initial SoC
+        with pytest.warns(UserWarning, match="GC1.*stationary_storage_balanced"):
+            s = self.run(tmp_path, 1, scenario_json=get_battery_scenario(soc=0.5), balanced=False)
+        assert s.strat.storage_capacities["BAT1"] > 40
+        assert s.strat.batteries["stationary"]["BAT1"][-1] == pytest.approx(0.5, abs=1e-3)
 
     def test_min_above_max_aborts(self, tmp_path):
         with pytest.raises(ValueError, match="min_capacity_kWh"):

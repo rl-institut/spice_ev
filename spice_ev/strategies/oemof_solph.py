@@ -431,6 +431,10 @@ class OemofSolph(Strategy):
             if sizing["weight"] > 0 and not has_storage:
                 warnings.warn(f"oemof: GC {gc_id}: stationary_storage_sizing active, but no "
                               f"stationary storage at this GC, computed without storage")
+            if info["sizing"] and not settings["stationary_storage_balanced"]["value"]:
+                # sized storage always balanced: no free initial energy per invested kWh
+                warnings.warn(f"oemof: GC {gc_id}: stationary_storage_sizing active, sized "
+                              f"storage is always balanced (stationary_storage_balanced ignored)")
             if info["sizing"]:
                 peak_cost_info += (
                     f", storage sizing {info['storage_cost']:.2f} €/kWh·a (weighted) within "
@@ -589,8 +593,9 @@ class OemofSolph(Strategy):
                     label=f"Stationary_{b_id}",
                     nominal_capacity=capacity,
                     initial_storage_level=battery.soc,
-                    # balanced: content at end of simulation = initial content
-                    balanced=gc_settings[battery.parent]["stationary_storage_balanced"]["value"],
+                    # balanced: content at end of simulation = initial content (always if sized)
+                    balanced=gc_update[battery.parent]["sizing"] or gc_settings[battery.parent][
+                        "stationary_storage_balanced"]["value"],
                     inflow_conversion_factor=battery.efficiency,
                     outflow_conversion_factor=battery.efficiency,
                     inputs={gcs[battery.parent]: solph.Flow(
