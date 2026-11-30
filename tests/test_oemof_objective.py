@@ -79,7 +79,7 @@ def get_two_gc_scenario(n_days=1, soc=0.9, desired_soc=0.5):
     }
 
 
-def get_battery_scenario(base_load=20, peak_load=60):
+def get_battery_scenario(base_load=20, peak_load=60, soc=0):
     # one GC (MV) with a load peak 12:00-13:00 and an empty stationary battery:
     # shaving the peak costs battery losses (about 230 €/a for 40 kW with default prices)
     def t(hour):
@@ -90,7 +90,7 @@ def get_battery_scenario(base_load=20, peak_load=60):
             "grid_connectors": {"GC1": {
                 "max_power": 200, "voltage_level": "MV", "cost": {"type": "fixed", "value": 0.3}}},
             "batteries": {"BAT1": {
-                "parent": "GC1", "capacity": 100, "soc": 0, "efficiency": 0.95,
+                "parent": "GC1", "capacity": 100, "soc": soc, "efficiency": 0.95,
                 "charging_curve": [[0, 50], [1, 50]]}},
         },
         "events": {
@@ -454,6 +454,42 @@ class TestOemofSolphFeedIn:
         discharge = flows[("Stationary_BAT1", "GC_GC1")]
         assert sum(discharge[72:76]) > 20
         assert max(flows[("GC_GC1_source", "GC_GC1")]) < 60 - 5
+
+
+class TestOemofSolphBalancedStorage:
+    def run(self, tmp_path, balanced, scenario_json, gc_overrides=None):
+        # returns strategy after simulation
+        pytest.importorskip("oemof.solph")
+        objective = deepcopy(TEMPLATE)
+        objective["stationary_storage_balanced"]["value"] = balanced
+        if gc_overrides is not None:
+            objective["gc_overrides"] = gc_overrides
+        s = scenario.Scenario(scenario_json, tmp_path)
+        s.run("oemof_solph", {
+            "oemof_objective": write_objective(tmp_path, objective),
+            "cost_parameters_file": PRICE_SHEET_PATH,
+        })
+        assert s.step_i == s.n_intervals
+        return s.strat
+
+    def test_balanced_storage_ends_with_initial_content(self, tmp_path):
+        # stored energy is free: without balanced, the LP discharges it into the load
+        strat = self.run(tmp_path, True, get_battery_scenario(soc=0.5))
+        assert strat.world_state.batteries["BAT1"].soc == pytest.approx(0.5, abs=1e-3)
+
+    def test_unbalanced_storage_is_emptied(self, tmp_path):
+        strat = self.run(tmp_path, False, get_battery_scenario(soc=0.5))
+        assert strat.world_state.batteries["BAT1"].soc < 0.1
+
+    def test_balanced_per_gc(self, tmp_path):
+        overrides = [{"gcs": ["GC1"], "stationary_storage_balanced": {"value": True}}]
+        strat = self.run(tmp_path, False, get_battery_scenario(soc=0.5), overrides)
+        assert strat.world_state.batteries["BAT1"].soc == pytest.approx(0.5, abs=1e-3)
+
+    def test_vehicle_batteries_not_balanced(self, tmp_path):
+        # vehicle starts at 0.9, only desired SoC 0.5 required at departure
+        strat = self.run(tmp_path, True, get_two_gc_scenario(soc=0.9, desired_soc=0.5))
+        assert strat.world_state.vehicles["bus_0"].battery.soc < 0.9 - 0.1
 
 
 class TestObjectiveRates:

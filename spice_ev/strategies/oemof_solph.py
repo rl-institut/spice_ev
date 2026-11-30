@@ -548,7 +548,8 @@ class OemofSolph(Strategy):
                     label=f"Stationary_{b_id}",
                     nominal_capacity=battery.capacity,
                     initial_storage_level=battery.soc,
-                    balanced=False,  # different SoC at begin and end of simulation allowed
+                    # balanced: content at end of simulation = initial content
+                    balanced=gc_settings[battery.parent]["stationary_storage_balanced"]["value"],
                     inflow_conversion_factor=battery.efficiency,
                     outflow_conversion_factor=battery.efficiency,
                     # next two parameters are charging curve
