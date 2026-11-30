@@ -1,0 +1,22 @@
+{
+    "electricity_costs_method": {
+        "value": "fixed_wo_plw",
+        "info": "Source of energy prices and relevant peak for capacity charge: fixed_wo_plw, fixed_w_plw, variable_wo_plw, variable_w_plw"
+    },
+    "energy_charges": {
+        "weight": 1,
+        "info": "Procurement, commodity (and virtual for variable_*) costs, levies, concession fee and electricity tax per kWh, minus PV feed-in remuneration min(r, p(t)) if grid_feed_in_source allows feed-in; annualized, net (without VAT)"
+    },
+    "capacity_charge": {
+        "weight": 1,
+        "info": "capacity_charge_EUR/kW*a (RLM only); peak inside peak load windows for *_w_plw, overall peak otherwise"
+    },
+    "grid_feed_in_source": {
+        "value": "direct_pv_only",
+        "info": "Optional (default direct_pv_only). Which sources may feed into the grid: direct_pv_only (PV surplus only), none (no feed-in)"
+    },
+    "stationary_storage_balanced": {
+        "value": true,
+        "info": "Stationary storage content at the end of the simulation equals the initial content"
+    }
+}

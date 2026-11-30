@@ -1,4 +1,5 @@
 import datetime
+import warnings
 from spice_ev import battery, loading_curve, util
 from spice_ev.events import FixedLoad
 
@@ -25,8 +26,13 @@ class Components:
             {k: VehicleType(v) for k, v in obj.get('vehicle_types', {}).items()})
         self.vehicles = dict(
             {k: Vehicle(v, self.vehicle_types) for k, v in obj.get('vehicles', {}).items()})
-        self.batteries = dict(
-            {k: StationaryBattery(v) for k, v in obj.get('batteries', {}).items()})
+        self.batteries = dict()
+        for k, v in obj.get('batteries', {}).items():
+            # capacity 0 means no storage
+            if v.get('capacity') == 0:
+                warnings.warn(f"stationary battery {k} has capacity 0, skipped")
+                continue
+            self.batteries[k] = StationaryBattery(v)
         self.photovoltaics = dict(
             {k: Photovoltaics(v) for k, v in obj.get('photovoltaics', {}).items()})
 
@@ -200,10 +206,8 @@ class VehicleType:
         util.set_attr_from_dict(obj, self, keys, optional_keys)
         max_power = self.charging_curve.max_power
         assert self.min_charging_power <= max_power
-        if self.discharge_curve is None:
-            # no info: use V2G power factor to scale charging curve for discharging
-            self.discharge_curve = self.charging_curve.clamped(
-                max_power, pre_scale=self.v2g_power_factor)
+        assert 0 <= self.battery_efficiency <= 1
+        # no discharge curve given: Battery discharges at constant max charging power
 
 
 class Vehicle:

@@ -1,5 +1,6 @@
 import copy
 from math import exp, log
+from .loading_curve import LoadingCurve
 
 
 class Battery():
@@ -34,11 +35,29 @@ class Battery():
         self.loss_rate = loss_rate
         if unloading_curve is None:
             # no info: mirror charging curve
-            self.unloading_curve = copy.deepcopy(loading_curve)
+            # self.unloading_curve = copy.deepcopy(loading_curve)
+            # no info: constant power
+            max_power = loading_curve.max_power
+            self.unloading_curve = LoadingCurve(((0, max_power), (1, max_power)))
         else:
             self.unloading_curve = copy.deepcopy(unloading_curve)
 
         self.EPS = 1e-5 / self.capacity
+
+    def set_capacity(self, capacity):
+        """ Set new capacity, scale (un)loading curve with it (same power per kWh).
+
+        :param capacity: new capacity in kWh
+        :type capacity: numerical
+        """
+        factor = capacity / self.capacity
+        self.loading_curve = LoadingCurve([(s, p * factor) for s, p in self.loading_curve.points])
+        self.unloading_curve = LoadingCurve(
+            [(s, p * factor) for s, p in self.unloading_curve.points])
+        self.capacity = capacity
+        # capacity 0: keep EPS (SoC can't change)
+        if capacity > 0:
+            self.EPS = 1e-5 / capacity
 
     def load(self, timedelta, max_power=None, target_soc=None, target_power=None):
         """ Adjust SoC, return average charging power for given timedelta and max charging power.
