@@ -325,18 +325,20 @@ class OemofSolph(Strategy):
                 f"too low): {details}")
             raise Exception("oemof-solph does not allow for negative SoC, scenario not feasible")
 
-        # energy costs per GC: billing type from estimated annual energy, rates from cost file,
-        # annualized and weighted (objective in €/a)
+        # energy costs per GC: billing type from estimated annual grid import, rates from cost
+        # file, annualized and weighted (objective in €/a)
         annual_factor = timedelta(days=365) / (n_intervals * self.interval)
         # peak load windows: path from strategy option, parsed only if needed
         time_windows = kwargs.get("time_windows")
         for gc_id, info in gc_update.items():
             settings = gc_settings[gc_id]
             method = settings["electricity_costs_method"]["value"]
-            energy_sim = (
+            # grid import upper bound: generation not subtracted (simultaneity unknown before LP)
+            import_pa = annual_factor * (
                 charged_energy[gc_id]
-                + sum(s.iloc[:-1].sum() for s in info["fixed_load"].values()) / self.ts_per_hour
-                - sum(s.iloc[:-1].sum() for s in info["generation"].values()) / self.ts_per_hour)
+                + sum(s.iloc[:-1].sum() for s in info["fixed_load"].values()) / self.ts_per_hour)
+            generation_pa = annual_factor * sum(
+                s.iloc[:-1].sum() for s in info["generation"].values()) / self.ts_per_hour
             gc = self.world_state.grid_connectors[gc_id]
             weights = {entry: settings[entry]["weight"] for entry in [
                 "energy_charges", "capacity_charge", "grid_connection"]}
@@ -352,7 +354,7 @@ class OemofSolph(Strategy):
                               f"no feed-in remuneration")
             rates = get_gc_rates(
                 price_sheet, gc_id, gc.grid_operator, gc.voltage_level,
-                energy_sim * annual_factor, weights, pv_nominal_power if feed_in else 0)
+                import_pa, weights, pv_nominal_power if feed_in else 0)
             grid_connection_rate = capex_rates[gc_id]["grid_connection"]
             price_info = f"{rates['energy_price']:.4f} €/kWh net"
             if method.startswith("variable"):
@@ -439,10 +441,13 @@ class OemofSolph(Strategy):
                 peak_cost_info += (
                     f", storage sizing {info['storage_cost']:.2f} €/kWh·a (weighted) within "
                     f"{sizing['min_capacity_kWh']} to {sizing['max_capacity_kWh']} kWh")
+            import_info = f"estimated grid import {import_pa:.0f} kWh/a"
+            if info["generation"]:
+                import_info += f", local generation {generation_pa:.0f} kWh/a not subtracted"
             logging.info(
                 f"oemof: GC {gc_id}: method {method} (cost calculation {cost_method}), "
                 f"grid operator {rates['grid_operator']}, voltage level {rates['voltage_level']}, "
-                f"{rates['fee_type']} (estimated {energy_sim * annual_factor:.0f} kWh/a), "
+                f"{rates['fee_type']} ({import_info}), "
                 f"energy price {price_info}, "
                 f"weight {energy_weight}, annual factor {annual_factor:.2f}, {feed_in_info}, "
                 f"{peak_cost_info}")
@@ -794,15 +799,22 @@ class OemofSolph(Strategy):
                     self.batteries[battery_type][b_id] = [
                         self.world_state.batteries[b_id].soc] * n_intervals
 
-            # RLM rates assume utilization time >= 2500 h/a, cost calculation may differ
+            # check billing assumptions with planned grid import, cost calculation may differ
             for gc_id in gcs:
-                method = gc_settings[gc_id]["electricity_costs_method"]["value"]
-                if gc_update[gc_id]["fee_type"] != "RLM" or not method.endswith("wo_plw"):
-                    continue
+                fee_type = gc_update[gc_id]["fee_type"]
                 supply = [po.value(model.flow[gc_sources[gc_id], gcs[gc_id], t])
                           for t in model.TIMESTEPS]
-                peak = max(supply)
                 energy_pa = sum(supply) / self.ts_per_hour * annual_factor
+                planned_fee_type = costs.get_fee_type(energy_pa)
+                if planned_fee_type != fee_type:
+                    warnings.warn(
+                        f"oemof: GC {gc_id}: planned grid import {energy_pa:.0f} kWh/a implies "
+                        f"{planned_fee_type}, optimized as {fee_type}")
+                # RLM rates assume utilization time >= 2500 h/a
+                method = gc_settings[gc_id]["electricity_costs_method"]["value"]
+                if fee_type != "RLM" or not method.endswith("wo_plw"):
+                    continue
+                peak = max(supply)
                 if peak > self.EPS and energy_pa / peak < costs.UTILIZATION_TIME_PER_YEAR_EC:
                     warnings.warn(
                         f"oemof: GC {gc_id}: utilization time {energy_pa / peak:.0f} h/a below "

@@ -5,7 +5,7 @@ import pytest
 import re
 import warnings
 
-from spice_ev import oemof_objective, scenario
+from spice_ev import costs, oemof_objective, scenario
 
 TEST_REPO_PATH = Path(__file__).parent
 PRICE_SHEET_PATH = TEST_REPO_PATH / "test_data/input_test_cost_calculation/price_sheet.json"
@@ -456,6 +456,47 @@ class TestOemofSolphFeedIn:
         assert max(flows[("GC_GC1_source", "GC_GC1")]) < 60 - 5
 
 
+class TestOemofSolphBillingType:
+    def run(self, tmp_path, scenario_json):
+        pytest.importorskip("oemof.solph")
+        objective = deepcopy(TEMPLATE)
+        objective["capacity_charge"]["weight"] = 1
+        s = scenario.Scenario(scenario_json, tmp_path)
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            s.run("oemof_solph", {
+                "oemof_objective": write_objective(tmp_path, objective),
+                "cost_parameters_file": PRICE_SHEET_PATH,
+            })
+        assert s.step_i == s.n_intervals
+        return [str(w.message) for w in record]
+
+    def test_generation_not_subtracted(self, tmp_path, caplog):
+        # load 175200 kWh/a, PV 146000 kWh/a: net balance below SLP limit, grid import above
+        caplog.set_level("INFO")
+        messages = self.run(tmp_path, get_pv_scenario())
+        assert not any("Fee type is SLP" in m for m in messages)
+        assert any("RLM (estimated grid import 175200 kWh/a, local generation 146000 kWh/a "
+                   "not subtracted)" in r.getMessage() and "capacity charge 70.14" in r.getMessage()
+                   for r in caplog.records)
+
+    def test_small_load_stays_slp(self, tmp_path, caplog):
+        # 5 kW constant: 43800 kWh/a
+        caplog.set_level("INFO")
+        messages = self.run(tmp_path, get_battery_scenario(base_load=5, peak_load=5))
+        assert not any("planned grid import" in m for m in messages)
+        assert any("SLP (estimated grid import 43800 kWh/a)" in r.getMessage()
+                   and "capacity charge 0.00" in r.getMessage() for r in caplog.records)
+
+    def test_planned_import_below_limit_warns(self, tmp_path):
+        # PV covers the load all day: estimated RLM, but (almost) no grid import planned
+        scenario_json = get_pv_scenario()
+        scenario_json["events"]["local_generation"]["pv_GC1"]["values"] = [30] * 24
+        messages = self.run(tmp_path, scenario_json)
+        assert any(re.search("GC GC1: planned grid import [0-9]+ kWh/a implies SLP, optimized "
+                             "as RLM", m) for m in messages)
+
+
 class TestOemofSolphBalancedStorage:
     def run(self, tmp_path, balanced, scenario_json, gc_overrides=None):
         # returns strategy after simulation
@@ -794,6 +835,20 @@ class TestGetGcRates:
         assert rates["energy_price"] == pytest.approx(0.19787)
         # no capacity charge for SLP
         assert rates["capacity_charge"] == 0
+
+    def test_fee_type_as_in_cost_calculation(self):
+        # same 100,000 kWh rule as find_prices (automatic fee type), without its warning
+        price_sheet = load_price_sheet()
+        for energy in [2e5, -2e5, 1e5, 1e5 + 1, -1e5, 0, 5e4]:
+            _, _, expected = costs.find_prices(
+                price_sheet["default_grid_operator"], None, "MV",
+                costs.UTILIZATION_TIME_PER_YEAR_EC, energy)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                rates = self.get_rates(price_sheet, "default_grid_operator", "MV", energy)
+            assert rates["fee_type"] == expected
+            # capacity charge only for RLM
+            assert (rates["capacity_charge"] > 0) == (expected == "RLM")
 
     def test_weight_zero_rates_not_needed(self):
         rates = self.get_rates(

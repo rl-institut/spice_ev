@@ -44,6 +44,17 @@ def get_flexible_load(power_grid_supply_list, power_fix_load_list):
     return [max(s - power_fix_load_list[i], 0) for i, s in enumerate(power_grid_supply_list)]
 
 
+def get_fee_type(energy_supply_pa):
+    """ Get fee type from the annual energy supply from the grid (100,000 kWh rule).
+
+    :param energy_supply_pa: energy supply from the power grid per year in kWh
+    :type energy_supply_pa: float
+    :return: fee type (SLP or RLM)
+    :rtype: str
+    """
+    return "SLP" if abs(energy_supply_pa) <= MAX_ENERGY_SUPPLY_PER_YEAR_SLP else "RLM"
+
+
 def find_prices(price_sheet, fee_type, voltage_level, utilization_time_pa, energy_supply_pa):
     """ Read commodity and capacity charge from price sheets.
 
@@ -62,12 +73,12 @@ def find_prices(price_sheet, fee_type, voltage_level, utilization_time_pa, energ
     :return: commodity charge, capacity charge, fee type
     :rtype: float, float, str
     """
-    energy_below_slp = abs(energy_supply_pa) <= MAX_ENERGY_SUPPLY_PER_YEAR_SLP
-    if fee_type == "SLP" and not energy_below_slp:
+    energy_fee_type = get_fee_type(energy_supply_pa)
+    if fee_type == "SLP" and energy_fee_type == "RLM":
         warnings.warn("Fee type is SLP, but uses too much energy. Fee type RLM applies instead.")
         fee_type = "RLM"
     if fee_type is None:
-        fee_type = "SLP" if energy_below_slp else "RLM"
+        fee_type = energy_fee_type
     price_sheet_entry = price_sheet["grid_fee"][fee_type]
     if fee_type == "SLP":
         commodity_charge = price_sheet_entry["commodity_charge_ct/kWh"]["net_price"]

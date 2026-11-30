@@ -48,7 +48,7 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
     :type grid_operator: str
     :param voltage_level: voltage level of grid connector (None: MV)
     :type voltage_level: str
-    :param energy_supply_pa: estimated energy supply from the grid per year in kWh
+    :param energy_supply_pa: estimated grid import per year in kWh
     :type energy_supply_pa: float
     :param weights: weight of energy_charges and capacity_charge (missing or 0: rate not
         needed, set to 0)
@@ -69,8 +69,8 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
     rates = {"grid_operator": grid_operator, "voltage_level": voltage_level,
              "fee_type": None, "energy_price": 0, "procurement_price": 0, "commodity_price": 0,
              "feed_in_remuneration": 0, "capacity_charge": 0}
-    # billing type from annual energy, utilization time always >= 2500 h/a
-    fee_type = "SLP" if energy_supply_pa <= costs.MAX_ENERGY_SUPPLY_PER_YEAR_SLP else "RLM"
+    # billing type by the rule of the cost calculation, utilization time always >= 2500 h/a
+    fee_type = costs.get_fee_type(energy_supply_pa)
     rates["fee_type"] = fee_type
     # needed rates (capacity charge: RLM only, SLP basic charge does not depend on the peak)
     active = {entry for entry, weight in weights.items() if weight > 0}
@@ -85,8 +85,8 @@ def get_gc_rates(price_sheet, gc_id, grid_operator, voltage_level, energy_supply
 
     if active & {"energy_charges", "capacity_charge"}:
         try:
-            commodity_charge, capacity_charge, _ = costs.find_prices(
-                operator_sheet, fee_type, voltage_level,
+            commodity_charge, capacity_charge, rates["fee_type"] = costs.find_prices(
+                operator_sheet, None, voltage_level,
                 costs.UTILIZATION_TIME_PER_YEAR_EC, energy_supply_pa)
             # net energy price in ct/kWh: no VAT
             levies = operator_sheet["levies"]

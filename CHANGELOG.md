@@ -22,6 +22,7 @@ Template:
 ### Changed
 - oemof_solph: objective from mandatory `oemof_objective.json` (strategy option `oemof_objective`), energy prices from cost parameter file instead of GC cost signals (net, annualized, weighted per GC)
 - oemof_solph: desired SoC penalty and auxiliary flow cost scaled per GC group to the annualized objective (`DESIRED_SOC_PENALTY_FACTOR`)
+- oemof_solph: billing type (RLM/SLP) from estimated grid import (local generation not subtracted) with the 100,000 kWh rule of the cost calculation, warning if the planned grid import implies another billing type
 
 ## [1.1.0] - Update - 2024-02-11
 
