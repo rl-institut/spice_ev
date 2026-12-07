@@ -292,6 +292,13 @@ class StationaryBattery(battery.Battery):
                 # check input, convert absolute curve (C-rate without capacity: error)
                 c_rate_points = loading_curve.get_c_rate_points(
                     obj, None if unknown else capacity, name, label)
+                if points is not None:
+                    # absolute battery curve deprecated (FutureWarning: shown to end users)
+                    converted = ", ".join(f"[{soc:g}, {c:g}]" for soc, c in c_rate_points)
+                    warnings.warn(
+                        f"{label}: {name} (kW) is deprecated and was converted with capacity "
+                        f"{capacity:g} kWh to {name}_c_rate [{converted}]: power now scales "
+                        f"with capacity. Use {name}_c_rate instead.", FutureWarning)
             # absolute input kept as given (no floating point round trip)
             curves[name] = loading_curve.LoadingCurve(points) if points is not None else (
                 c_rate_points and loading_curve.LoadingCurve(c_rate_points).scaled(capacity))

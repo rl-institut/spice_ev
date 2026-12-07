@@ -231,13 +231,15 @@ class TestGenerate(TestCaseBase):
             # capacity from file also without verbose
             "verbose": 0,
         })
-        with pytest.warns(FutureWarning, match="bev_mini"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
             generate(Namespace(**current_arg_values))
         j = json.loads(output_file.read_text())
         vt = j["components"]["vehicle_types"]["bev_mini"]
         assert vt["capacity"] == 60
-        assert "charging_curve" not in vt
-        assert vt["charging_curve_c_rate"] == [[0, 1], [1, 1]]
+        # written in kW, scaled to the file capacity (1 C at 60 kWh)
+        assert "charging_curve_c_rate" not in vt
+        assert vt["charging_curve"] == [[0, 60], [1, 60]]
         s = scenario.Scenario(j)
         assert s.components.vehicle_types["bev_mini"].charging_curve.max_power == 60
 

@@ -328,7 +328,7 @@ This module sets up the events for the simulation period.
 Loading curve
 -------------
 This module contains the class `LoadingCurve` and its methods which are needed for the batteries, and
-`get_c_rate_points`, which reads a curve in C from `<name>_c_rate` or the deprecated absolute `<name>` (kW). A battery
+`get_c_rate_points`, which reads a curve in C from `<name>_c_rate` or the absolute `<name>` (kW). A battery
 keeps its curves in C and derives the kW curves from its current capacity (see `Battery.capacity`).
 
 .. currentmodule:: spice_ev.loading_curve

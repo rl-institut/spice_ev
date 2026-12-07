@@ -27,8 +27,7 @@ def parse_vehicle_types(tech_data):
             "name": name,
             "capacity": data["battery_capacity"],
             "mileage": round(data["energy_consumption"] * 100, 2),
-            "charging_curve_c_rate": [[0, max_charge / data["battery_capacity"]],
-                                      [1, max_charge / data["battery_capacity"]]],
+            "charging_curve": [[0, max_charge], [1, max_charge]],
             "min_charging_power": 0.1,
         }
     return predefined_vehicle_types
@@ -100,12 +99,9 @@ def generate_from_simbev(args):
         if count > 0:
             vehicle_types.update({v_type: predefined_vehicle_types[v_type]})
     # curves in C at capacity of vehicle type: power scales with capacity from file name
-    for v_type, vt in vehicle_types.items():
-        for name in ["charging_curve", "discharge_curve"]:
-            c_rate_points = get_c_rate_points(vt, vt["capacity"], name, f"vehicle type {v_type}")
-            vt.pop(name, None)
-            if c_rate_points is not None:
-                vt[f"{name}_c_rate"] = c_rate_points
+    c_rate_curves = {v_type: {
+        name: get_c_rate_points(vt, vt["capacity"], name, f"vehicle type {v_type}")
+        for name in ["charging_curve", "discharge_curve"]} for v_type, vt in vehicle_types.items()}
 
     # update info of external CSV files
     ext_info = {
@@ -201,8 +197,7 @@ def generate_from_simbev(args):
                     battery = Battery(
                         capacity=vehicle_capacity,
                         loading_curve=LoadingCurve(
-                            vehicle_types[v_type]["charging_curve_c_rate"]).scaled(
-                                vehicle_capacity),
+                            c_rate_curves[v_type]["charging_curve"]).scaled(vehicle_capacity),
                         soc=vehicle_soc,
                         efficiency=vehicle_types[v_type].get("efficiency", 0.95)
                     )
@@ -421,6 +416,16 @@ def generate_from_simbev(args):
     if trips_above_min_soc and args.verbose > 0:
         print(f"{trips_above_min_soc} of {trips_total} trips "
               f"use more than {args.min_soc * 100}% capacity")
+
+    # write curves in kW: C-rate × final capacity (from file name)
+    for v_type, vt in vehicle_types.items():
+        for name, c_rate_points in c_rate_curves[v_type].items():
+            vt.pop(f"{name}_c_rate", None)
+            if c_rate_points is not None:
+                points = [[soc, round(c * vt["capacity"], 6)] for soc, c in c_rate_points]
+                # same capacity: absolute input kept as given
+                if vt.get(name) != points:
+                    vt[name] = points
 
     # create final dict
     return {

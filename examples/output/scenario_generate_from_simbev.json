@@ -10,14 +10,14 @@
         "name": "bev_mini",
         "capacity": 60,
         "mileage": 13.97,
-        "charging_curve_c_rate": [
+        "charging_curve": [
           [
             0,
-            0.8333333333333334
+            50
           ],
           [
             1,
-            0.8333333333333334
+            50
           ]
         ],
         "min_charging_power": 0.1
@@ -26,14 +26,14 @@
         "name": "bev_medium",
         "capacity": 90,
         "mileage": 17.46,
-        "charging_curve_c_rate": [
+        "charging_curve": [
           [
             0,
-            0.5555555555555556
+            50
           ],
           [
             1,
-            0.5555555555555556
+            50
           ]
         ],
         "min_charging_power": 0.1
@@ -42,14 +42,14 @@
         "name": "bev_luxury",
         "capacity": 110,
         "mileage": 20.96,
-        "charging_curve_c_rate": [
+        "charging_curve": [
           [
             0,
-            1.3636363636363635
+            150
           ],
           [
             1,
-            1.3636363636363635
+            150
           ]
         ],
         "min_charging_power": 0.1
@@ -58,14 +58,14 @@
         "name": "phev_mini",
         "capacity": 14,
         "mileage": 14.25,
-        "charging_curve_c_rate": [
+        "charging_curve": [
           [
             0,
-            0.2642857142857143
+            3.7
           ],
           [
             1,
-            0.2642857142857143
+            3.7
           ]
         ],
         "min_charging_power": 0.1
@@ -74,14 +74,14 @@
         "name": "phev_luxury",
         "capacity": 30,
         "mileage": 21.38,
-        "charging_curve_c_rate": [
+        "charging_curve": [
           [
             0,
-            0.36666666666666664
+            11.0
           ],
           [
             1,
-            0.36666666666666664
+            11.0
           ]
         ],
         "min_charging_power": 0.1

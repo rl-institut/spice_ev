@@ -41,10 +41,12 @@ Template:
 - simulate.py: cost parameter file passed to the strategy (`cost_parameters_file`)
 - report: SoC 0 of connected vehicles no longer replaced
 - peak_load_window: events and GCs unknown to the strategy (e.g. as sub-strategy of distributed) are ignored
-- absolute `charging_curve` / `discharge_curve` (kW) deprecated: converted to C with the given capacity, with a warning (`FutureWarning`) showing the converted curve; both forms of a curve given aborts; stationary batteries without capacity only accept absolute curves
+- absolute `charging_curve` / `discharge_curve` (kW) of vehicle types still supported: converted to C with the given capacity on input, so the power scales with later capacity changes
+- absolute `charging_curve` / `discharge_curve` (kW) of stationary batteries deprecated: converted to C with the given capacity, with a warning (`FutureWarning`) showing the converted curve; stationary batteries without capacity only accept absolute curves (no warning)
+- both forms of a curve given aborts
 - `StationaryBattery.charging_curve` / `discharge_curve` follow capacity changes (same as `loading_curve` / `unloading_curve`)
 - generators take the charging station power from the C-rate curve × capacity
-- behaviour change: `generate_from_simbev` writes vehicle types with `charging_curve_c_rate` (converted at the capacity of the vehicle type), so the charging power scales with the capacity taken from the SimBEV file names (before: same kW); the capacity from the file names is now used regardless of `verbose` (only the warning needs it)
+- behaviour change: `generate_from_simbev` converts the vehicle type curves to C at the capacity of the vehicle type and writes them in kW scaled to the capacity taken from the SimBEV file names, so the charging power scales with that capacity (before: same kW); the capacity from the file names is now used regardless of `verbose` (only the warning needs it)
 
 ## [1.1.0] - Update - 2024-02-11
 

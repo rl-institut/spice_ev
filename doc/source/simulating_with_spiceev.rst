@@ -208,7 +208,8 @@ stationary batteries or V2G, you need to set the target SOC parameter of the bat
 
 Vehicle types (`components.vehicle_types`) and stationary batteries (`components.batteries`) define their charging
 power as a piecewise linear curve over the SOC (first point at SOC 0, last at SOC 1). The power is given in C (kW per
-kWh of nominal capacity) with `charging_curve_c_rate` and, optionally, `discharge_curve_c_rate`::
+kWh of nominal capacity) with `charging_curve_c_rate` and, optionally, `discharge_curve_c_rate`, or in kW with
+`charging_curve` / `discharge_curve`. Both forms are converted to C once on input::
 
     "vehicle_types": {
         "12m_depb": {
@@ -227,9 +228,11 @@ relative to the capacity, the charging power scales whenever the capacity change
 - Without discharge curve, the battery discharges with constant maximum charging power.
 - `min_charging_power` stays absolute (kW). There is no absolute power limit per vehicle type or battery: only the
   `max_power` of the charging station caps the power.
-- The absolute `charging_curve` / `discharge_curve` (kW) are still accepted but deprecated: they are converted once
-  with the given capacity, and a warning shows the converted curve to copy into the input file. Giving both forms of
-  the same curve aborts.
+- Vehicle types: the absolute `charging_curve` / `discharge_curve` (kW) are an equally valid input. They are converted
+  with the given capacity, so their power also scales when the capacity changes later.
+- Stationary batteries: C-rate is the standard, the absolute curves are deprecated: they are converted once with the
+  given capacity, and a warning (`FutureWarning`) shows the converted curve to copy into the input file.
+- Giving both forms of the same curve aborts.
 - Stationary batteries without capacity (unlimited) only accept the absolute curves.
 
 .. _strategy_options:

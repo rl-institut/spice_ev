@@ -1,5 +1,6 @@
 import datetime
 import pytest
+import warnings
 
 from spice_ev import battery, components, loading_curve
 
@@ -45,9 +46,10 @@ class TestLoadingCurve:
 
 
 class TestGetCRatePoints:
-    def test_absolute_curve_converted_with_warning(self):
+    def test_absolute_curve_converted_without_warning(self):
         info = {"charging_curve": [[0, 150], [0.8, 150], [1, 30]]}
-        with pytest.warns(FutureWarning, match=r"12m.*300 kWh.*\[\[0, 0\.5\], \[0\.8, 0\.5"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             points = loading_curve.get_c_rate_points(info, 300, label="vehicle type 12m")
         assert [p[0] for p in points] == [0, 0.8, 1]
         assert [p[1] for p in points] == pytest.approx([0.5, 0.5, 0.1])
@@ -80,8 +82,9 @@ class TestCRateInput:
         vt = components.VehicleType({**info, "charging_curve_c_rate": [[0, 0.5], [1, 0.5]],
                                      "discharge_curve_c_rate": [[0, 0.2], [1, 0.2]]})
         assert vt.discharge_curve.points == [(0, 60), (1, 60)]
-        # absolute curve: converted, same kW curve
-        with pytest.warns(FutureWarning, match="vehicle type t"):
+        # absolute curve: regular input, converted without warning, same kW curve
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             vt = components.VehicleType({**info, "charging_curve": [[0, 150], [1, 30]]})
         assert vt.charging_curve.points == [(0, 150), (1, 30)]
         assert vt.charging_curve_c_rate.points == [(0, 0.5), (1, 0.1)]
@@ -101,12 +104,21 @@ class TestCRateInput:
         bat.capacity = 600
         assert bat.charging_curve.points == [(0, 300), (1, 300)]
         assert bat.discharge_curve.points == [(0, 300), (1, 300)]
+        # absolute curve: deprecated, converted with warning showing the C-rate curve
+        with pytest.warns(FutureWarning, match=r"GC1.*300 kWh.*\[\[0, 0\.5\], \[1, 0\.5\]\]"):
+            bat = components.StationaryBattery({**info, "charging_curve": [[0, 150], [1, 150]]})
+        assert bat.charging_curve.points == [(0, 150), (1, 150)]
+        bat.capacity = 600
+        assert bat.charging_curve.points == [(0, 300), (1, 300)]
         # unknown capacity: only absolute curve
         with pytest.raises(ValueError, match="needs a capacity"):
             components.StationaryBattery(
                 {"parent": "GC1", "charging_curve_c_rate": [[0, 1], [1, 1]]})
-        bat = components.StationaryBattery(
-            {"parent": "GC1", "charging_curve": [[0, 100], [1, 100]]})
+        # absolute curve with unknown capacity: not converted, no warning
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            bat = components.StationaryBattery(
+                {"parent": "GC1", "charging_curve": [[0, 100], [1, 100]]})
         assert bat.capacity == 2**64
         assert bat.loading_curve.points == [(0, 100), (1, 100)]
         with pytest.raises(ValueError, match="not both"):
