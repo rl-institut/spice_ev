@@ -8,7 +8,7 @@ import random
 import warnings
 
 from spice_ev.battery import Battery
-from spice_ev.loading_curve import LoadingCurve
+from spice_ev.loading_curve import get_c_rate_points, LoadingCurve
 
 
 def parse_vehicle_types(tech_data):
@@ -27,7 +27,8 @@ def parse_vehicle_types(tech_data):
             "name": name,
             "capacity": data["battery_capacity"],
             "mileage": round(data["energy_consumption"] * 100, 2),
-            "charging_curve": [[0, max_charge], [1, max_charge]],
+            "charging_curve_c_rate": [[0, max_charge / data["battery_capacity"]],
+                                      [1, max_charge / data["battery_capacity"]]],
             "min_charging_power": 0.1,
         }
     return predefined_vehicle_types
@@ -98,6 +99,13 @@ def generate_from_simbev(args):
     for v_type, count in metadata['car_sum'].items():
         if count > 0:
             vehicle_types.update({v_type: predefined_vehicle_types[v_type]})
+    # curves in C at capacity of vehicle type: power scales with capacity from file name
+    for v_type, vt in vehicle_types.items():
+        for name in ["charging_curve", "discharge_curve"]:
+            c_rate_points = get_c_rate_points(vt, vt["capacity"], name, f"vehicle type {v_type}")
+            vt.pop(name, None)
+            if c_rate_points is not None:
+                vt[f"{name}_c_rate"] = c_rate_points
 
     # update info of external CSV files
     ext_info = {
@@ -191,7 +199,9 @@ def generate_from_simbev(args):
                     }
                     battery = Battery(
                         capacity=vehicle_capacity,
-                        loading_curve=LoadingCurve(vehicle_types[v_type]["charging_curve"]),
+                        loading_curve=LoadingCurve(
+                            vehicle_types[v_type]["charging_curve_c_rate"]).scaled(
+                                vehicle_capacity),
                         soc=vehicle_soc,
                         efficiency=vehicle_types[v_type].get("efficiency", 0.95)
                     )

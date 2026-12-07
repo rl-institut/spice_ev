@@ -590,6 +590,23 @@ class TestOemofSolphStorageSizing:
             limit = 10 if soc <= 0.2 else 10 - (soc - 0.2) / 0.8 * 8
             assert power <= limit + 1e-3
 
+    def test_c_rate_input_same_result(self, tmp_path):
+        # absolute curve [[0, 50], [0.2, 50], [1, 10]] at 100 kWh in C
+        absolute = get_battery_scenario()
+        absolute["components"]["batteries"]["BAT1"]["charging_curve"] = [
+            [0, 50], [0.2, 50], [1, 10]]
+        c_rate = get_battery_scenario()
+        battery_info = c_rate["components"]["batteries"]["BAT1"]
+        del battery_info["charging_curve"]
+        battery_info["charging_curve_c_rate"] = [[0, 0.5], [0.2, 0.5], [1, 0.1]]
+        s_absolute = self.run(tmp_path, 1, {"max_capacity_kWh": 20}, absolute)
+        s_c_rate = self.run(tmp_path, 1, {"max_capacity_kWh": 20}, c_rate)
+        assert s_c_rate.strat.storage_capacities["BAT1"] == pytest.approx(
+            s_absolute.strat.storage_capacities["BAT1"])
+        assert s_c_rate.strat.world_state.batteries["BAT1"].loading_curve.points == [
+            (0, 10), (0.2, 10), (1, 2)]
+        assert s_c_rate.totalLoad["GC1"] == pytest.approx(s_absolute.totalLoad["GC1"])
+
     def test_gc_without_storage_warns(self, tmp_path):
         scenario_json = get_battery_scenario()
         del scenario_json["components"]["batteries"]

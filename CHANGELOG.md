@@ -31,7 +31,8 @@ Template:
 - oemof_solph: billing type (RLM/SLP) from estimated grid import (local generation not subtracted) with the 100,000 kWh rule of the cost calculation, warning if the planned grid import implies another billing type or (`*_wo_plw`) the utilization time is below 2500 h/a
 - example `examples/configs/simulate_oemof.cfg` with `examples/data/oemof_objective.json`
 - documentation of oemof_solph, its strategy options and the file format of `oemof_objective.json`
-- `Battery.set_capacity`: change capacity, scaling (dis)charging curve with it
+- `charging_curve_c_rate` / `discharge_curve_c_rate` for vehicle types and stationary batteries: charging power in C (kW per kWh of nominal capacity, grid side), scales with the capacity; `loading_curve.get_c_rate_points` reads both input forms, `LoadingCurve.scaled`
+- `Battery` keeps its curves in C: setting `Battery.capacity` scales the (un)loading curves, read-only `Battery.loading_c_rate` / `Battery.unloading_c_rate`; `load` / `unload` do nothing at capacity 0
 - `costs.get_fee_type` and `costs.find_pv_feed_in_charge`: one implementation of the 100,000 kWh rule and the PV feed-in tiers
 ### Changed
 - distributed: sub-strategies only know the GCs of their station type (with their CS, batteries and PV); oemof_solph only as `strategy_deps` and only without opportunity stations; storage capacity optimized by a sub-strategy is taken over
@@ -40,6 +41,10 @@ Template:
 - simulate.py: cost parameter file passed to the strategy (`cost_parameters_file`)
 - report: SoC 0 of connected vehicles no longer replaced
 - peak_load_window: events and GCs unknown to the strategy (e.g. as sub-strategy of distributed) are ignored
+- absolute `charging_curve` / `discharge_curve` (kW) deprecated: converted to C with the given capacity, with a warning (`FutureWarning`) showing the converted curve; both forms of a curve given aborts; stationary batteries without capacity only accept absolute curves
+- `StationaryBattery.charging_curve` / `discharge_curve` follow capacity changes (same as `loading_curve` / `unloading_curve`)
+- generators take the charging station power from the C-rate curve × capacity
+- behaviour change: `generate_from_simbev` writes vehicle types with `charging_curve_c_rate` (converted at the capacity of the vehicle type), so the charging power scales with the capacity taken from the SimBEV file names (before: same kW)
 
 ## [1.1.0] - Update - 2024-02-11
 

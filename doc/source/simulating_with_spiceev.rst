@@ -202,6 +202,36 @@ curve at SOC=0. Make sure that Power(SOC=0) > 0, in case you want use the strate
 NOTE: By default, discharging below SOC=0 only applies to vehicles while driving. To discharge below SOC=0 for
 stationary batteries or V2G, you need to set the target SOC parameter of the battery.unload function accordingly.
 
+.. _charging_curves:
+
+**Charging curves**
+
+Vehicle types (`components.vehicle_types`) and stationary batteries (`components.batteries`) define their charging
+power as a piecewise linear curve over the SOC (first point at SOC 0, last at SOC 1). The power is given in C (kW per
+kWh of nominal capacity) with `charging_curve_c_rate` and, optionally, `discharge_curve_c_rate`::
+
+    "vehicle_types": {
+        "12m_depb": {
+            "name": "12m_depb",
+            "capacity": 300,
+            "charging_curve_c_rate": [[0, 0.5], [0.8, 0.5], [1, 0.1]]
+        }
+    }
+
+This charges a 300 kWh battery with 150 kW up to SOC 0.8, then linearly down to 30 kW at SOC 1. Because the curve is
+relative to the capacity, the charging power scales whenever the capacity changes (e.g. stationary storage sized by
+:ref:`oemof_solph <oemof_solph>`, capacity taken from SimBEV file names in `generate_from_simbev`).
+
+- The power is grid side, i.e. before battery efficiency (as the charging power of the charging station). The C-rate
+  is therefore slightly higher than the cell side C-rate of a datasheet.
+- Without discharge curve, the battery discharges with constant maximum charging power.
+- `min_charging_power` stays absolute (kW). There is no absolute power limit per vehicle type or battery: only the
+  `max_power` of the charging station caps the power.
+- The absolute `charging_curve` / `discharge_curve` (kW) are still accepted but deprecated: they are converted once
+  with the given capacity, and a warning shows the converted curve to copy into the input file. Giving both forms of
+  the same curve aborts.
+- Stationary batteries without capacity (unlimited) only accept the absolute curves.
+
 .. _strategy_options:
 
 **Strategy options**

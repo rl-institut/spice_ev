@@ -1,3 +1,45 @@
+import warnings
+
+
+def get_c_rate_points(obj, capacity, name="charging_curve", label=None):
+    """ Get curve points in C from <name>_c_rate or absolute <name> (kW) and capacity.
+
+    An absolute curve is deprecated: it is converted with a warning showing the converted curve.
+
+    :param obj: vehicle type or battery info
+    :type obj: dict
+    :param capacity: capacity in kWh (None: unknown)
+    :type capacity: numeric
+    :param name: charging_curve or discharge_curve
+    :type name: str
+    :param label: name of vehicle type or battery for the warning
+    :type label: str
+    :raises ValueError: if both or (for charging_curve) none are given, or C-rate without capacity
+    :return: curve points [[SoC, C-rate]] (None: discharge curve not given)
+    :rtype: list
+    """
+    c_rate_points = obj.get(f"{name}_c_rate")
+    points = obj.get(name)
+    if c_rate_points is not None and points is not None:
+        raise ValueError(f"{label or ''}: give either {name} or {name}_c_rate, not both")
+    if c_rate_points is not None:
+        if capacity is None:
+            raise ValueError(f"{label or ''}: {name}_c_rate needs a capacity")
+        return c_rate_points
+    if points is None:
+        if name == "charging_curve":
+            raise ValueError(f"{label or ''}: charging_curve or charging_curve_c_rate missing")
+        return None
+    # absolute curve (kW) at given capacity
+    c_rate_points = [[soc, power / capacity] for soc, power in points]
+    # FutureWarning: shown to end users by default (DeprecationWarning is not)
+    converted = ", ".join(f"[{soc:g}, {c:g}]" for soc, c in c_rate_points)
+    warnings.warn(
+        f"{label + ': ' if label else ''}{name} (kW) is deprecated and was converted with "
+        f"capacity {capacity:g} kWh to {name}_c_rate [{converted}]: power now scales with "
+        f"capacity. Use {name}_c_rate instead.", FutureWarning)
+    return c_rate_points
+
 
 class LoadingCurve:
     """ LoadingCurve class
@@ -95,6 +137,16 @@ class LoadingCurve:
         post_scaled = [(p[0], post_scale*p[1]) for p in new_points]
 
         return LoadingCurve(post_scaled)
+
+    def scaled(self, factor):
+        """ Return a new instance with all powers multiplied by factor.
+
+        :param factor: scaling factor
+        :type factor: numeric
+        :return: loading curve
+        :rtype: spice_ev.loading_curve.LoadingCurve
+        """
+        return LoadingCurve([(soc, power * factor) for soc, power in self.points])
 
     def get_section_boundary(self, soc):
         """ Find linear section where given SOC value is located.

@@ -27,37 +27,57 @@ class Battery():
             *fixed_absolute* (energy in kWh independent of capacity)
         :type loss_rate: dict
         """
-        # epsilon for floating point comparison
-        self.capacity = capacity
-        self.loading_curve = copy.deepcopy(loading_curve)
         self.soc = soc
         self.efficiency = efficiency
         self.loss_rate = loss_rate
         if unloading_curve is None:
-            # no info: mirror charging curve
-            # self.unloading_curve = copy.deepcopy(loading_curve)
-            # no info: constant power
+            # no info: constant at max charging power
             max_power = loading_curve.max_power
-            self.unloading_curve = LoadingCurve(((0, max_power), (1, max_power)))
-        else:
-            self.unloading_curve = copy.deepcopy(unloading_curve)
+            unloading_curve = LoadingCurve(((0, max_power), (1, max_power)))
+        # curves in C (kW per kWh): power scales with capacity
+        self._loading_c_rate = loading_curve.scaled(1 / capacity)
+        self._unloading_c_rate = unloading_curve.scaled(1 / capacity)
+        # keep given kW curves (no floating point round trip) until capacity changes
+        self._capacity = capacity
+        self.loading_curve = copy.deepcopy(loading_curve)
+        self.unloading_curve = copy.deepcopy(unloading_curve)
+        # epsilon for floating point comparison
+        self.EPS = 1e-5 / capacity
 
-        self.EPS = 1e-5 / self.capacity
+    @property
+    def capacity(self):
+        """ Capacity in kWh. Setting it scales the (un)loading curves (same C-rate).
 
-    def set_capacity(self, capacity):
-        """ Set new capacity, scale (un)loading curve with it (same power per kWh).
-
-        :param capacity: new capacity in kWh
-        :type capacity: numerical
+        :return: capacity
+        :rtype: numeric
         """
-        factor = capacity / self.capacity
-        self.loading_curve = LoadingCurve([(s, p * factor) for s, p in self.loading_curve.points])
-        self.unloading_curve = LoadingCurve(
-            [(s, p * factor) for s, p in self.unloading_curve.points])
-        self.capacity = capacity
-        # capacity 0: keep EPS (SoC can't change)
-        if capacity > 0:
-            self.EPS = 1e-5 / capacity
+        return self._capacity
+
+    @capacity.setter
+    def capacity(self, capacity):
+        self._capacity = capacity
+        self.loading_curve = self._loading_c_rate.scaled(capacity)
+        self.unloading_curve = self._unloading_c_rate.scaled(capacity)
+        # capacity 0: SoC can't change
+        self.EPS = 1e-5 / capacity if capacity > 0 else 1e-5
+
+    @property
+    def loading_c_rate(self):
+        """ Loading curve in C (kW per kWh of capacity, grid side).
+
+        :return: loading curve
+        :rtype: spice_ev.loading_curve.LoadingCurve
+        """
+        return self._loading_c_rate
+
+    @property
+    def unloading_c_rate(self):
+        """ Unloading curve in C (kW per kWh of capacity, grid side).
+
+        :return: unloading curve
+        :rtype: spice_ev.loading_curve.LoadingCurve
+        """
+        return self._unloading_c_rate
 
     def load(self, timedelta, max_power=None, target_soc=None, target_power=None):
         """ Adjust SoC, return average charging power for given timedelta and max charging power.
@@ -73,6 +93,10 @@ class Battery():
         :return: average power and soc_delta
         :rtype: dict
         """
+
+        if self.capacity == 0:
+            # no storage (e.g. sized to 0 kWh)
+            return {'avg_power': 0, 'soc_delta': 0}
 
         if target_soc is None:
             if target_power is None:
@@ -131,6 +155,10 @@ class Battery():
         :return: average power and soc_delta
         :rtype: dict
         """
+
+        if self.capacity == 0:
+            # no storage (e.g. sized to 0 kWh)
+            return {'avg_power': 0, 'soc_delta': 0}
 
         if target_soc is None:
             if target_power is None:

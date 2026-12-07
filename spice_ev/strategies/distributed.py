@@ -58,7 +58,7 @@ class Distributed(strategy.Strategy):
         # which are passed to the sub-strategies in step
         for sub_strat in [self.strat_opps, self.strat_deps]:
             for b_id, capacity in getattr(sub_strat, "storage_capacities", dict()).items():
-                self.world_state.batteries[b_id].set_capacity(capacity)
+                self.world_state.batteries[b_id].capacity = capacity
 
         # adjust foresight for vehicle events (known one hour in advance)
         self.ARRIVAL_HORIZON = datetime.timedelta(hours=1)

@@ -184,6 +184,62 @@ class TestGenerate(TestCaseBase):
         generate(Namespace(**current_arg_values))
         self.assertIsFile(output_file)
 
+    @pytest.mark.parametrize("mode", ["csv", "statistics"])
+    def test_cs_power_from_c_rate(self, tmp_path, mode):
+        # golf: 50 kWh, 0.44 C (22 kW); sprinter: 76 kWh, 0.25 C (19 kW); AB-OPP: 50 kWh, 2 C
+        with open(ARG_VALUES1["vehicle_types"]) as f:
+            vehicle_types = json.load(f)
+        for name, c_rate in [("golf", 0.44), ("sprinter", 0.25), ("AB-OPP", 2)]:
+            del vehicle_types[name]["charging_curve"]
+            vehicle_types[name]["charging_curve_c_rate"] = [[0, c_rate], [1, c_rate]]
+        vehicle_types_file = tmp_path / "vehicle_types.json"
+        vehicle_types_file.write_text(json.dumps(vehicle_types))
+        output_file = tmp_path / "generate.json"
+        current_arg_values = ARG_VALUES1.copy()
+        current_arg_values.update({
+            "mode": mode,
+            "input_file": TEST_REPO_PATH / "test_data/input_test_generate/"
+                                           "generate_from_csv_template1.csv",
+            "output": output_file,
+            "vehicle_types": str(vehicle_types_file),
+        })
+        generate(Namespace(**current_arg_values))
+        j = json.loads(output_file.read_text())
+        powers = {round(cs["max_power"], 6) for cs in j["components"]["charging_stations"].values()}
+        # statistics: golf and sprinter, csv: AB-OPP
+        assert powers == ({22, 19} if mode == "statistics" else {100})
+        scenario.Scenario(j)
+
+    def test_generate_from_simbev_c_rate(self, tmp_path):
+        # vehicle types with other capacity than SimBEV files (bev_mini: 60 kWh)
+        with open(TEST_REPO_PATH / "../examples/data/vehicle_types_simbev.json") as f:
+            vehicle_types = json.load(f)
+        # absolute curve at 30 kWh: 1 C, power scales with file capacity
+        vehicle_types["bev_mini"]["capacity"] = 30
+        vehicle_types["bev_mini"]["charging_curve"] = [[0, 30], [1, 30]]
+        vehicle_types_file = tmp_path / "vehicle_types.json"
+        vehicle_types_file.write_text(json.dumps(vehicle_types))
+        output_file = tmp_path / "generate_from_simbev.json"
+        current_arg_values = ARG_VALUES1.copy()
+        current_arg_values.update({
+            "mode": "simbev",
+            "simbev": TEST_REPO_PATH / "../examples/example_simbev_run",
+            "output": str(output_file),
+            "region": None,
+            "vehicle_types": str(vehicle_types_file),
+            "ignore_simbev_soc": False,
+            "verbose": 1,
+        })
+        with pytest.warns(FutureWarning, match="bev_mini"):
+            generate(Namespace(**current_arg_values))
+        j = json.loads(output_file.read_text())
+        vt = j["components"]["vehicle_types"]["bev_mini"]
+        assert vt["capacity"] == 60
+        assert "charging_curve" not in vt
+        assert vt["charging_curve_c_rate"] == [[0, 1], [1, 1]]
+        s = scenario.Scenario(j)
+        assert s.components.vehicle_types["bev_mini"].charging_curve.max_power == 60
+
     def test_generate_update_namespace(self, tmp_path):
         # tests various more obscure options not covered by other tests
         with pytest.raises(SystemExit):
