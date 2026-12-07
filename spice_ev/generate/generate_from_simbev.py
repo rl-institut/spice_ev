@@ -174,10 +174,11 @@ def generate_from_simbev(args):
             vehicle_capacity = vehicle_types[v_type]["capacity"]
             # take capacity from vehicle file name
             file_capacity = int(v_info[-1][:-3])
-            if vehicle_capacity != file_capacity and args.verbose > 0:
-                warnings.warn(f"Capacities of vehicle type '{v_type}' don't match!"
-                              f"In file name: '{file_capacity}', in script: '{vehicle_capacity}'. "
-                              "Using value from file.")
+            if vehicle_capacity != file_capacity:
+                if args.verbose > 0:
+                    warnings.warn(f"Capacities of vehicle type '{v_type}' don't match!"
+                                  f"In file name: '{file_capacity}', in script: "
+                                  f"'{vehicle_capacity}'. Using value from file.")
                 vehicle_capacity = file_capacity
                 vehicle_types[v_type]["capacity"] = file_capacity
 

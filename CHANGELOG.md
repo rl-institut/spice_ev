@@ -44,7 +44,7 @@ Template:
 - absolute `charging_curve` / `discharge_curve` (kW) deprecated: converted to C with the given capacity, with a warning (`FutureWarning`) showing the converted curve; both forms of a curve given aborts; stationary batteries without capacity only accept absolute curves
 - `StationaryBattery.charging_curve` / `discharge_curve` follow capacity changes (same as `loading_curve` / `unloading_curve`)
 - generators take the charging station power from the C-rate curve × capacity
-- behaviour change: `generate_from_simbev` writes vehicle types with `charging_curve_c_rate` (converted at the capacity of the vehicle type), so the charging power scales with the capacity taken from the SimBEV file names (before: same kW)
+- behaviour change: `generate_from_simbev` writes vehicle types with `charging_curve_c_rate` (converted at the capacity of the vehicle type), so the charging power scales with the capacity taken from the SimBEV file names (before: same kW); the capacity from the file names is now used regardless of `verbose` (only the warning needs it)
 
 ## [1.1.0] - Update - 2024-02-11
 

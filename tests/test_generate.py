@@ -228,7 +228,8 @@ class TestGenerate(TestCaseBase):
             "region": None,
             "vehicle_types": str(vehicle_types_file),
             "ignore_simbev_soc": False,
-            "verbose": 1,
+            # capacity from file also without verbose
+            "verbose": 0,
         })
         with pytest.warns(FutureWarning, match="bev_mini"):
             generate(Namespace(**current_arg_values))
