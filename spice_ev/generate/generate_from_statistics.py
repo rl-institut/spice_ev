@@ -4,6 +4,7 @@ import datetime
 import random
 import warnings
 
+from spice_ev.loading_curve import get_c_rate_points
 from spice_ev.util import datetime_from_isoformat
 
 
@@ -139,7 +140,12 @@ def generate_from_statistics(args):
         vehicle_types[v_type]["count"] = int(count)
 
     for v_type, v_type_info in vehicle_types.items():
-        for i in range(v_type_info.get("count", 0)):
+        if v_type_info.get("count", 0) == 0:
+            continue
+        # maximum of charging curve (C-rate) at capacity of vehicle type
+        cs_power = v_type_info["capacity"] * max(c for _, c in get_c_rate_points(
+            v_type_info, v_type_info["capacity"], label=f"vehicle type {v_type}"))
+        for i in range(v_type_info["count"]):
             v_id = "{}_{}".format(v_type, i)
             cs_id = "CS_" + v_id
             vehicles[v_id] = {
@@ -150,7 +156,6 @@ def generate_from_statistics(args):
                 "vehicle_type": v_type
             }
 
-            cs_power = max([v[1] for v in v_type_info['charging_curve']])
             charging_stations[cs_id] = {
                 "max_power": cs_power,
                 "min_power": args.cs_power_min if args.cs_power_min is not None else 0.1 * cs_power,

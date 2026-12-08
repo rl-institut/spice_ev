@@ -6,6 +6,7 @@ from pathlib import Path
 import random
 import warnings
 
+from spice_ev.loading_curve import get_c_rate_points
 
 DATETIME_FORMAT = '%Y-%m-%d %H:%M:%S'
 
@@ -105,7 +106,10 @@ def generate_from_csv(args):
             "vehicle_type": v_type
         }
 
-        cs_power = max([v[1] for v in vehicle_types[v_type]['charging_curve']])
+        # maximum of charging curve (C-rate) at capacity of vehicle type
+        v_info = vehicle_types[v_type]
+        cs_power = v_info["capacity"] * max(c for _, c in get_c_rate_points(
+            v_info, v_info["capacity"], label=f"vehicle type {v_type}"))
         charging_stations[cs_id] = {
             "max_power": cs_power,
             "min_power": args.cs_power_min if args.cs_power_min is not None else 0.1 * cs_power,
@@ -366,7 +370,8 @@ def assign_vehicle_id(input, vehicle_types, export=None):
 
     # calculate min_standing_time at a charging station for each vehicle type
     # CS power is identical for all vehicles per type: maximum of loading curve
-    cs_power = {v_type: max([v[1] for v in v_info["charging_curve"]])
+    cs_power = {v_type: v_info["capacity"] * max(c for _, c in get_c_rate_points(
+                    v_info, v_info["capacity"], label=f"vehicle type {v_type}"))
                 for v_type, v_info in vehicle_types.items()}
     min_standing_times = {
         v_type: datetime.timedelta(hours=(

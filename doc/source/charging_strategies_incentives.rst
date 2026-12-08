@@ -317,7 +317,8 @@ Stationary storage
 - **Sizing:** with `stationary_storage_sizing` weight > 0 at a GC, the capacity of the stationary storage at this GC
   is optimized (oemof `Investment`) within `min_capacity_kWh` and `max_capacity_kWh` (null: no upper limit), at cost
   weight × rate from `oemof_objective_rates`. The given storage defines charging curve, efficiency and initial SOC.
-  Its charging curve is normalized to its capacity (C-rate) and scales with the optimized capacity. A sized storage is
+  Its charging curve is kept in C (see :ref:`charging curves <charging_curves>`) and scales with the optimized
+  capacity. A sized storage is
   always balanced (otherwise each built kWh would bring free initial energy), with a warning if
   `stationary_storage_balanced` is false. If no storage is defined at the GC, a warning is given and the GC is computed
   without storage.

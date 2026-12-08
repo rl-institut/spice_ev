@@ -577,7 +577,7 @@ class OemofSolph(Strategy):
                 if gc_update[battery.parent]["sizing"]:
                     # capacity as investment, power scales with it (C-rate of given curve)
                     sizing = gc_settings[battery.parent]["stationary_storage_sizing"]
-                    c_rate = battery_parameters["power"] / battery.capacity
+                    c_rate = get_battery_parameters(battery.loading_c_rate)["power"]
                     max_capacity = sizing["max_capacity_kWh"]
                     capacity = solph.Investment(
                         ep_costs=gc_update[battery.parent]["storage_cost"],
@@ -783,7 +783,7 @@ class OemofSolph(Strategy):
                 capacity = po.value(model.GenericInvestmentStorageBlock.invest[battery_model, 0])
                 capacity = 0 if capacity < self.EPS else capacity
                 battery = self.world_state.batteries[b_id]
-                battery.set_capacity(capacity)
+                battery.capacity = capacity
                 self.storage_capacities[b_id] = capacity
                 storage_info[battery_model] = ("stationary", b_id, capacity)
                 logging.info(f"oemof: GC {battery.parent}: storage {b_id} optimized capacity "
