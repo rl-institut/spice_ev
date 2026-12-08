@@ -37,6 +37,7 @@ Template:
 ### Changed
 - distributed: sub-strategies only know the GCs of their station type (with their CS, batteries and PV); oemof_solph only as `strategy_deps` and only without opportunity stations; storage capacity optimized by a sub-strategy is taken over
 - stationary batteries with capacity 0 in the scenario are skipped with a warning
+- report: stationary batteries with capacity as simulated by the strategy (storage sizing): batteries sized to 0 kWh left out of timeseries and plots, battery cycles use the sized capacity
 - vehicle types without discharge curve discharge with constant maximum charging power
 - simulate.py: cost parameter file passed to the strategy (`cost_parameters_file`)
 - report: SoC 0 of connected vehicles no longer replaced
