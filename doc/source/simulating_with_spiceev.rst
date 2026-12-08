@@ -207,21 +207,23 @@ stationary batteries or V2G, you need to set the target SOC parameter of the bat
 **Charging curves**
 
 Vehicle types (`components.vehicle_types`) and stationary batteries (`components.batteries`) define their charging
-power as a piecewise linear curve over the SOC (first point at SOC 0, last at SOC 1). The power is given in C (kW per
-kWh of nominal capacity) with `charging_curve_c_rate` and, optionally, `discharge_curve_c_rate`, or in kW with
-`charging_curve` / `discharge_curve`. Both forms are converted to C once on input::
+power as a piecewise linear curve over the SOC (first point at SOC 0, last at SOC 1). Vehicle types usually give the
+power in kW with `charging_curve` and, optionally, `discharge_curve`::
 
     "vehicle_types": {
         "12m_depb": {
             "name": "12m_depb",
             "capacity": 300,
-            "charging_curve_c_rate": [[0, 0.5], [0.8, 0.5], [1, 0.1]]
+            "charging_curve": [[0, 150], [0.8, 150], [1, 30]]
         }
     }
 
-This charges a 300 kWh battery with 150 kW up to SOC 0.8, then linearly down to 30 kW at SOC 1. Because the curve is
-relative to the capacity, the charging power scales whenever the capacity changes (e.g. stationary storage sized by
-:ref:`oemof_solph <oemof_solph>`, capacity taken from SimBEV file names in `generate_from_simbev`).
+This charges a 300 kWh battery with 150 kW up to SOC 0.8, then linearly down to 30 kW at SOC 1. Alternatively, the
+power can be given in C (kW per kWh of nominal capacity) with `charging_curve_c_rate` and, optionally,
+`discharge_curve_c_rate`: the same curve is `"charging_curve_c_rate": [[0, 0.5], [0.8, 0.5], [1, 0.1]]`. This is the
+standard form for stationary batteries. Both forms are converted to C once on input, so the charging power scales
+whenever the capacity changes (e.g. stationary storage sized by :ref:`oemof_solph <oemof_solph>`, capacity taken from
+SimBEV file names in `generate_from_simbev`).
 
 - The power is grid side, i.e. before battery efficiency (as the charging power of the charging station). The C-rate
   is therefore slightly higher than the cell side C-rate of a datasheet.
