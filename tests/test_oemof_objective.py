@@ -5,7 +5,7 @@ import pytest
 import re
 import warnings
 
-from spice_ev import costs, oemof_objective, scenario
+from spice_ev import costs, oemof_objective, report, scenario
 
 TEST_REPO_PATH = Path(__file__).parent
 PRICE_SHEET_PATH = TEST_REPO_PATH / "test_data/input_test_cost_calculation/price_sheet.json"
@@ -572,6 +572,28 @@ class TestOemofSolphStorageSizing:
         assert battery.capacity == pytest.approx(30)
         assert battery.loading_curve.max_power == pytest.approx(15)
         assert max(s.totalLoad["GC1"]) == pytest.approx(60 - 15, abs=0.1)
+
+    def test_report_uses_sized_capacity(self, tmp_path):
+        # report: storage sized to 0 kWh has no battery columns, cycles use sized capacity
+        def battery_report(s):
+            header = report.aggregate_timeseries(s, "GC1")["header"]
+            for var in ["avg_drawn", "total_vehicle_cap", "avg_stand_time",
+                        "total_vehicle_energy", "avg_needed_energy", "perc_stand_window",
+                        "avg_flex_per_window", "sum_energy_per_window",
+                        "avg_total_standing_time"]:
+                setattr(s, var, {})
+            s.flex_bands = {"GC1": None}
+            cycles = report.aggregate_local_results(s, "GC1").get("stationary battery cycles")
+            return [h for h in header if "bat" in h], cycles
+
+        columns, cycles = battery_report(self.run(tmp_path, 1e4))
+        assert columns == [] and cycles is None
+        s = self.run(tmp_path, 1, {"max_capacity_kWh": 30})
+        columns, cycles = battery_report(s)
+        assert "bat. stored energy [kWh]" in columns
+        charged = sum(max(loads.get("BAT1", 0), 0) for loads in s.fixedLoads["GC1"])
+        charged /= s.stepsPerHour
+        assert cycles["value"] == pytest.approx(charged / 30)
 
     def test_curve_shape_kept(self, tmp_path):
         # constant 0.5 C up to SoC 0.2, then down to 0.1 C at full; 20 kWh max (10 kW)
