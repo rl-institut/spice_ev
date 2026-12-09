@@ -30,6 +30,7 @@ Template:
 - oemof_solph: desired SoC penalty and auxiliary flow cost scaled per GC group to the annualized objective (`DESIRED_SOC_PENALTY_FACTOR`, `AUX_FLOW_COST_FACTOR`)
 - oemof_solph: billing type (RLM/SLP) from estimated grid import (local generation not subtracted) with the 100,000 kWh rule of the cost calculation, warning if the planned grid import implies another billing type or (`*_wo_plw`) the utilization time is below 2500 h/a
 - example `examples/configs/simulate_oemof.cfg` with `examples/data/oemof_objective.json`
+- oemof_solph: plan applied as grid-side power instead of SoC (discharges first, charges capped to remaining GC power, storage charge cut first), warnings on SoC deviation from plan and capped charging
 - documentation of oemof_solph, its strategy options and the file format of `oemof_objective.json`
 - `charging_curve_c_rate` / `discharge_curve_c_rate` for vehicle types and stationary batteries: charging power in C (kW per kWh of nominal capacity, grid side), scales with the capacity; `loading_curve.get_c_rate_points` reads both input forms, `LoadingCurve.scaled`
 - `Battery` keeps its curves in C: setting `Battery.capacity` scales the (un)loading curves, read-only `Battery.loading_c_rate` / `Battery.unloading_c_rate`; `load` / `unload` do nothing at capacity 0

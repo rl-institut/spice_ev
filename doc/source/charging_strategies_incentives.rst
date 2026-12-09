@@ -109,7 +109,8 @@ Unlike the other strategies, oemof_solph does not decide step by step. At the st
 charging of the whole simulated period with a linear program (LP), built with
 `oemof.solph <https://oemof-solph.readthedocs.io>`_ and solved with the solver set in the strategy option `SOLVER`
 (default: cbc). All vehicle events, fixed loads, local generation and price signals are known in advance (perfect
-foresight). During the simulation, vehicles and stationary batteries follow their planned SOC. The strategy needs the
+foresight). During the simulation, vehicles and stationary batteries charge with their planned power (see
+:ref:`applying the plan <oemof_applying_plan>`). The strategy needs the
 Python package `oemof.solph` and the solver to be installed, and an objective file
 (:ref:`oemof_objective.json <oemof_objective>`) that selects and weights the cost components of the objective. The
 strategy options are listed in :ref:`strategy options of oemof_solph <oemof_strategy_options>`.
@@ -119,6 +120,25 @@ strategy options are listed in :ref:`strategy options of oemof_solph <oemof_stra
 - **Charging curves** of vehicles and stationary batteries must be constant up to at most one break point and may
   decrease linearly above it.
 - **V2G** vehicles may discharge (limited like in the simulation) to supply the load at their own grid connector.
+
+.. _oemof_applying_plan:
+
+Applying the plan
+^^^^^^^^^^^^^^^^^
+In each time step, vehicles and stationary batteries charge or discharge with the grid-side power planned by the LP,
+not towards their planned SOC. Deriving power from SOC differences would amplify the solver's balance tolerance (by
+time steps per hour / efficiency) and could exceed the GC limit; batteries behind their plan would catch up with full
+power and take power planned for others.
+
+- All planned discharges (stationary batteries, V2G) are applied first, then all planned charges: vehicles first,
+  stationary batteries last.
+- Each charge is limited to the planned power, the power of the charging station the vehicle is actually connected to,
+  and the power left at the GC (`cur_max_power` minus current load). If the simulation follows the plan, this GC limit
+  only cuts solver tolerance. Otherwise (e.g. a battery can't discharge as planned) charges are cut, stationary
+  batteries first, and the strategy warns once per GC if a charge is cut by more than `CAP_WARNING_POWER`
+  (default 0.01 kW).
+- Batteries above or below their plan don't catch up, they keep charging the planned power. The strategy warns once per
+  battery if its SOC deviates from the plan by more than `SOC_DEVIATION_WARNING` (default 0.01).
 
 Grid connector groups
 ^^^^^^^^^^^^^^^^^^^^^

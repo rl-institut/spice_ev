@@ -20,7 +20,7 @@ from spice_ev.strategy import Strategy
 
 
 class OemofSolph(Strategy):
-    """ Create and solve energy system with oemof, then follow the optimal SoC. """
+    """ Create and solve energy system with oemof, then apply the planned power. """
     def __init__(self, components, start_time, **kwargs):
         t_start = perf_counter()
         # desired SoC at departure is a soft constraint, shortfall is penalized (per kWh):
@@ -34,6 +34,9 @@ class OemofSolph(Strategy):
         # cost of auxiliary flows (avoids cycle charging): factor times cheapest energy price
         self.AUX_FLOW_COST_FACTOR = 1e-4
         self.SOLVER = "cbc"
+        # warn when applying the plan: charge capped by GC limit (kW), SoC off plan
+        self.CAP_WARNING_POWER = 0.01
+        self.SOC_DEVIATION_WARNING = 0.01
         super().__init__(components, start_time, **kwargs)
         self.description = "oemof"
         # opportunity charging not supported (charging at unknown stations is not modeled)
@@ -65,8 +68,13 @@ class OemofSolph(Strategy):
             raise Exception("oemof_solph needs a cost parameter file (cost_parameters_file)")
         # needed in step to get index of precomputed SoC
         self.start_time = start_time
-        # precomputed SoC per battery and time step
+        # precomputed SoC per battery and time step (end of step)
         self.batteries = {"stationary": dict(), "vehicle": dict()}
+        # planned grid-side power per battery and time step (kW, positive: drawn from GC)
+        self.power = {"stationary": dict(), "vehicle": dict()}
+        # components / GCs already warned about plan deviation / capped charging
+        self.deviation_warned = set()
+        self.cap_warned = set()
         # optimized capacity per stationary battery ID (storage sizing only), read by SimBA
         self.storage_capacities = dict()
 
@@ -566,6 +574,8 @@ class OemofSolph(Strategy):
 
             # battery model -> (battery type, battery ID, capacity)
             storage_info = dict()
+            # (battery type, battery ID, GC bus, node exchanging power with GC bus)
+            grid_flows = []
             # sized stationary batteries:
             # battery model -> (battery ID, GC bus, C-rate, charging curve parameters)
             sized_storages = dict()
@@ -614,6 +624,7 @@ class OemofSolph(Strategy):
                 )
                 es.add(battery_model)
                 storage_info[battery_model] = ("stationary", b_id, battery.capacity)
+                grid_flows.append(("stationary", b_id, gcs[battery.parent], battery_model))
                 if sized:
                     sized_storages[battery_model] = sized
 
@@ -703,6 +714,7 @@ class OemofSolph(Strategy):
                             outputs={v_bus: solph.Flow()},
                         )
                     es.add(conn)
+                    grid_flows.append(("vehicle", v_id, gc_bus, conn))
 
             # solve energy system model with soft desired SoC constraints
             # oemof refuses root logger level DEBUG (slows down pyomo), raise temporarily
@@ -799,6 +811,22 @@ class OemofSolph(Strategy):
                     self.batteries[battery_type][b_id] = [
                         self.world_state.batteries[b_id].soc] * n_intervals
 
+            # save planned grid-side power: sum over CS connections of vehicle, V2G net
+            flows = results["flow"]
+            power = dict()
+            for battery_type, b_id, gc_bus, node in grid_flows:
+                b_power = power.setdefault((battery_type, b_id), np.zeros(n_intervals))
+                if battery_type == "stationary" and storage_info[node][2] == 0:
+                    # no storage built: no power
+                    continue
+                if (gc_bus, node) in flows:
+                    b_power += flows[(gc_bus, node)].to_numpy()
+                if (node, gc_bus) in flows:
+                    b_power -= flows[(node, gc_bus)].to_numpy()
+            for (battery_type, b_id), b_power in power.items():
+                # plain floats (numpy floats break Battery)
+                self.power[battery_type][b_id] = b_power.tolist()
+
             # check billing assumptions with planned grid import, cost calculation may differ
             for gc_id in gcs:
                 fee_type = gc_update[gc_id]["fee_type"]
@@ -829,7 +857,7 @@ class OemofSolph(Strategy):
             f"{perf_counter() - t_start - t_setup:.1f} s (solver {t_solve:.1f} s)")
 
     def step(self):
-        """ Charge or discharge batteries to reach precomputed SoC of current time step.
+        """ Charge or discharge batteries with the planned grid-side power of current time step.
 
         :return: current time and commands of the charging stations
         :rtype: dict
@@ -841,51 +869,65 @@ class OemofSolph(Strategy):
         # index from current time, not a step counter: step may be called
         # several times or not at all per timestep (e.g. as sub-strategy of distributed)
         idx = (self.current_time - self.start_time) // self.interval
-        # read out precomputed SoC, charge as needed
+        # components with plan in this step: (type, ID, battery, planned power, CS ID, GC ID)
+        # vehicles before stationary storage: storage charge is capped first
+        planned = []
         for v_id, vehicle in self.world_state.vehicles.items():
             cs_id = vehicle.connected_charging_station
-            if cs_id is None:
-                # not connected: can't charge
+            power = self.power["vehicle"].get(v_id)
+            if cs_id is None or power is None or idx >= len(power):
+                # not connected or vehicle never charges in model
                 continue
-            planned_soc = self.batteries["vehicle"].get(v_id)
-            if planned_soc is None:
-                # vehicle never charges in model
-                continue
-            desired_soc = planned_soc[idx]
-            if abs(vehicle.battery.soc - desired_soc) < self.EPS:
-                # precomputed SoC already reached, no change needed
-                continue
-            cs = self.world_state.charging_stations[cs_id]
-            gc = self.world_state.grid_connectors[cs.parent]
-            if vehicle.battery.soc < desired_soc:
-                # actual SoC may deviate from plan (e.g. negative SoC): respect GC limit
-                max_power = cs.max_power
-                if gc.cur_max_power is not None:
-                    max_power = min(max_power, gc.cur_max_power - gc.get_current_load())
-                if max_power < self.EPS:
-                    continue
-                p = vehicle.battery.load(
-                    self.interval, max_power=max_power, target_soc=desired_soc)["avg_power"]
-            elif vehicle.vehicle_type.v2g:
-                p = -vehicle.battery.unload(
-                    self.interval, max_power=cs.max_power, target_soc=desired_soc)["avg_power"]
-            else:
-                # SoC above plan (e.g. connection not modeled), but no V2G: don't discharge
-                continue
-            charging_stations[cs_id] = gc.add_load(cs_id, p)
-            cs.current_power += p
-
+            gc_id = self.world_state.charging_stations[cs_id].parent
+            planned.append(("vehicle", v_id, vehicle.battery, power[idx], cs_id, gc_id))
         for b_id, battery in self.world_state.batteries.items():
-            desired_soc = self.batteries["stationary"][b_id][idx]
-            if abs(battery.soc - desired_soc) < self.EPS:
-                # precomputed SoC already reached, no change needed
+            power = self.power["stationary"].get(b_id)
+            if power is None or idx >= len(power):
                 continue
-            gc = self.world_state.grid_connectors[battery.parent]
-            if battery.soc < desired_soc:
-                p = battery.load(self.interval, target_soc=desired_soc)["avg_power"]
-            else:
-                p = -battery.unload(self.interval, target_soc=desired_soc)["avg_power"]
-            gc.add_load(b_id, p)
+            planned.append(("stationary", b_id, battery, power[idx], None, battery.parent))
+
+        # apply plan as power, not SoC (see doc/source/charging_strategies_incentives.rst,
+        # "Applying the plan")
+        # discharges first (lower GC load), then charges capped to remaining GC power
+        for discharge in [True, False]:
+            for b_type, b_id, battery, p, cs_id, gc_id in planned:
+                if (p < -self.EPS) != discharge or abs(p) <= self.EPS:
+                    continue
+                gc = self.world_state.grid_connectors[gc_id]
+                cs = self.world_state.charging_stations.get(cs_id)
+                limit = abs(p) if cs is None else min(abs(p), cs.max_power)
+                if discharge:
+                    avg_power = -battery.unload(self.interval, max_power=limit)["avg_power"]
+                else:
+                    if gc.cur_max_power is not None:
+                        headroom = gc.cur_max_power - gc.get_current_load()
+                        cut = limit - max(min(limit, headroom), 0)
+                        if cut > self.CAP_WARNING_POWER and gc_id not in self.cap_warned:
+                            self.cap_warned.add(gc_id)
+                            warnings.warn(
+                                f"oemof: GC {gc_id}: {self.current_time}: charging of {b_id} "
+                                f"capped by {cut:.3f} kW to GC limit (plan deviation), "
+                                f"further caps at this GC not reported")
+                        limit = min(limit, headroom)
+                    if limit <= self.EPS:
+                        continue
+                    avg_power = battery.load(self.interval, max_power=limit)["avg_power"]
+                if cs is None:
+                    gc.add_load(b_id, avg_power)
+                else:
+                    charging_stations[cs_id] = gc.add_load(cs_id, avg_power)
+                    cs.current_power += avg_power
+
+        # warn once per component if SoC deviates from plan (no catch-up)
+        for b_type, b_id, battery, _, _, _ in planned:
+            planned_soc = self.batteries[b_type][b_id][idx]
+            deviation = abs(battery.soc - planned_soc)
+            if (deviation > self.SOC_DEVIATION_WARNING
+                    and (b_type, b_id) not in self.deviation_warned):
+                self.deviation_warned.add((b_type, b_id))
+                warnings.warn(
+                    f"oemof: {b_type} {b_id}: {self.current_time}: SoC {battery.soc:.3f} "
+                    f"deviates from plan {planned_soc:.3f}, further deviations not reported")
 
         return {'current_time': self.current_time, 'commands': charging_stations}
 

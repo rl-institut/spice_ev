@@ -847,6 +847,124 @@ class TestOemofSolphV2G:
         assert max_soc_drop <= limit + 1e-6
 
 
+def get_plan_scenario(gc_power=100, cs_power=200, storage_soc=0.5, n_vehicles=1, v_soc=0.1,
+                      desired_soc=None):
+    # one GC with stationary storage and vehicles connected all day (4 steps of 15 min)
+    def t(hour):
+        return f"2020-01-01T{hour:02d}:00:00+01:00"
+    return {
+        "scenario": {"start_time": t(0), "interval": 15, "n_intervals": 4},
+        "components": {
+            "grid_connectors": {"GC1": {
+                "max_power": gc_power, "voltage_level": "MV",
+                "cost": {"type": "fixed", "value": 0.3}}},
+            "charging_stations": {f"CS{i}": {"max_power": cs_power, "min_power": 0,
+                                             "parent": "GC1"} for i in range(n_vehicles)},
+            "vehicle_types": {"bus": {
+                "name": "bus", "capacity": 1000, "mileage": 100,
+                "charging_curve": [[0, 300], [1, 300]], "min_charging_power": 0, "v2g": False}},
+            "vehicles": {f"bus_{i}": {
+                "vehicle_type": "bus", "soc": v_soc,
+                "desired_soc": v_soc if desired_soc is None else desired_soc,
+                "connected_charging_station": f"CS{i}", "estimated_time_of_departure": t(23)}
+                for i in range(n_vehicles)},
+            "batteries": {"BAT1": {
+                "parent": "GC1", "capacity": 100, "soc": storage_soc, "efficiency": 0.95,
+                "charging_curve_c_rate": [[0, 1], [1, 1]]}},
+        },
+        "events": {"grid_operator_signals": [], "vehicle_events": []},
+    }
+
+
+class TestOemofSolphPlanAsPower:
+    def run(self, tmp_path, monkeypatch, scenario_json, power, socs=None):
+        # run with given plan (constant grid-side power, optionally SoC per step) instead of
+        # the optimized one
+        pytest.importorskip("oemof.solph")
+        from spice_ev.strategies import oemof_solph
+
+        class PlannedOemofSolph(oemof_solph.OemofSolph):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.power = {kind: {c_id: [p] * 4 for c_id, p in plan.items()}
+                              for kind, plan in power.items()}
+                for kind, plan in (socs or dict()).items():
+                    self.batteries[kind].update(plan)
+        monkeypatch.setattr(
+            scenario.strategy, "class_from_str", lambda name: PlannedOemofSolph)
+        s = scenario.Scenario(scenario_json, tmp_path)
+        s.run("oemof_solph", {
+            "oemof_objective": write_objective(tmp_path, TEMPLATE),
+            "cost_parameters_file": PRICE_SHEET_PATH,
+        })
+        assert s.step_i == s.n_intervals
+        return s
+
+    def test_storage_discharge_before_vehicle_charge(self, tmp_path, monkeypatch):
+        # vehicle needs more than the GC limit, storage discharge covers the difference
+        s = self.run(tmp_path, monkeypatch, get_plan_scenario(),
+                     {"vehicle": {"bus_0": 150}, "stationary": {"BAT1": -50}})
+        assert s.results[0]["commands"]["CS0"] == pytest.approx(150)
+        assert s.totalLoad["GC1"][0] == pytest.approx(100)
+
+    def test_optimized_plan_at_gc_limit(self, tmp_path):
+        # desired SoC out of reach: LP charges with full GC power in every step
+        pytest.importorskip("oemof.solph")
+        s = scenario.Scenario(get_plan_scenario(desired_soc=0.3), tmp_path)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            s.run("oemof_solph", {
+                "oemof_objective": write_objective(tmp_path, TEMPLATE),
+                "cost_parameters_file": PRICE_SHEET_PATH,
+            })
+        assert s.step_i == s.n_intervals
+        assert s.totalLoad["GC1"] == pytest.approx([100] * 4)
+        assert max(s.totalLoad["GC1"]) <= 100
+        assert not [w for w in caught if "capped" in str(w.message)]
+        # planned power gives planned SoC: no deviation, 4 * 25 kWh * 0.95 charged
+        assert not [w for w in caught if "deviates from plan" in str(w.message)]
+        battery = s.strat.world_state.vehicles["bus_0"].battery
+        assert battery.soc == pytest.approx(0.1 + 0.095, abs=1e-6)
+        assert battery.soc == pytest.approx(s.strat.batteries["vehicle"]["bus_0"][-1], abs=1e-6)
+
+    def test_gc_load_is_sum_of_planned_power(self, tmp_path, monkeypatch):
+        s = self.run(tmp_path, monkeypatch, get_plan_scenario(),
+                     {"vehicle": {"bus_0": 60}, "stationary": {"BAT1": 30}})
+        assert s.results[0]["commands"]["CS0"] == pytest.approx(60)
+        assert s.totalLoad["GC1"][0] == pytest.approx(90)
+
+    def test_empty_storage_caps_vehicle_charge(self, tmp_path, monkeypatch):
+        # planned storage discharge impossible: vehicle charge capped to GC limit, with warning
+        with pytest.warns(UserWarning, match="GC GC1.*capped by 50.000 kW"):
+            s = self.run(tmp_path, monkeypatch, get_plan_scenario(storage_soc=0),
+                         {"vehicle": {"bus_0": 150}, "stationary": {"BAT1": -50}})
+        assert s.results[0]["commands"]["CS0"] == pytest.approx(100)
+        assert s.totalLoad["GC1"][0] == pytest.approx(100)
+
+    def test_storage_charge_capped_before_vehicle(self, tmp_path, monkeypatch):
+        with pytest.warns(UserWarning, match="charging of BAT1 capped by 20.000 kW"):
+            s = self.run(tmp_path, monkeypatch, get_plan_scenario(),
+                         {"vehicle": {"bus_0": 80}, "stationary": {"BAT1": 40}})
+        assert s.results[0]["commands"]["CS0"] == pytest.approx(80)
+        assert s.totalLoad["GC1"][0] == pytest.approx(100)
+
+    def test_vehicle_charge_limited_by_cs_power(self, tmp_path, monkeypatch):
+        s = self.run(tmp_path, monkeypatch, get_plan_scenario(gc_power=500, cs_power=100),
+                     {"vehicle": {"bus_0": 150}, "stationary": {"BAT1": 0}})
+        assert s.results[0]["commands"]["CS0"] == pytest.approx(100)
+
+    def test_vehicle_behind_plan_does_not_catch_up(self, tmp_path, monkeypatch):
+        # both vehicles planned with 150 kW at the GC limit, bus_1 far behind its planned SoC
+        with pytest.warns(UserWarning, match="bus_1.*deviates from plan"):
+            s = self.run(tmp_path, monkeypatch, get_plan_scenario(gc_power=300, n_vehicles=2),
+                         {"vehicle": {"bus_0": 150, "bus_1": 150}, "stationary": {"BAT1": 0}},
+                         {"vehicle": {"bus_1": [0.9] * 4}})
+        for step in range(4):
+            assert s.results[step]["commands"]["CS0"] == pytest.approx(150)
+            assert s.results[step]["commands"]["CS1"] == pytest.approx(150)
+            assert s.totalLoad["GC1"][step] == pytest.approx(300)
+
+
 class TestGetGcRates:
     WEIGHTS = {"energy_charges": 1, "capacity_charge": 1}
 

@@ -308,6 +308,12 @@ file.
    * - SOLVER
      - cbc
      - Solver used by oemof.solph (must be installed)
+   * - CAP_WARNING_POWER
+     - 0.01
+     - Warn (once per GC) if a planned charge is cut by more than this (kW) to the GC limit
+   * - SOC_DEVIATION_WARNING
+     - 0.01
+     - Warn (once per battery) if the SOC deviates from the plan by more than this
 
 Example call with the example objective file `examples/data/oemof_objective.json` and the price sheet
 `examples/data/price_sheet.json`::
