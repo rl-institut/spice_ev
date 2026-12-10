@@ -965,6 +965,77 @@ class TestOemofSolphPlanAsPower:
             assert s.totalLoad["GC1"][step] == pytest.approx(300)
 
 
+class TestOemofSolphStorageLosses:
+    def run(self, tmp_path, loss_rate, scenario_json=None, sizing=None, rate=1, balanced=True):
+        # battery scenario with lossy storage, returns scenario after simulation
+        pytest.importorskip("oemof.solph")
+        objective = deepcopy(TEMPLATE)
+        objective["stationary_storage_balanced"]["value"] = balanced
+        if sizing is not None:
+            objective["stationary_storage_sizing"].update(dict({"weight": 1}, **sizing))
+        scenario_json = scenario_json or get_battery_scenario(soc=0.5)
+        scenario_json["components"]["batteries"]["BAT1"]["loss_rate"] = loss_rate
+        s = scenario.Scenario(scenario_json, tmp_path)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            s.run("oemof_solph", {
+                "oemof_objective": write_objective(tmp_path, objective),
+                "cost_parameters_file": PRICE_SHEET_PATH,
+                "oemof_objective_rates": {"GC1": {"stationary_storage_sizing": rate}},
+            })
+        assert s.step_i == s.n_intervals
+        assert not [w for w in caught if "deviates from plan" in str(w.message)]
+        return s
+
+    def soc_deviation(self, s):
+        # SpiceEV SoC at end of each step (after losses) vs planned SoC
+        battery = s.strat.world_state.batteries["BAT1"]
+        socs = [level / battery.capacity for level in s.batteryLevels["BAT1"][1:]]
+        socs.append(battery.soc)
+        plan = s.strat.batteries["stationary"]["BAT1"]
+        return max(abs(soc - planned) for soc, planned in zip(socs, plan))
+
+    @pytest.mark.parametrize("loss_rate", [
+        {"relative": 1}, {"fixed_relative": 0.1}, {"fixed_absolute": 0.1}])
+    def test_simulation_follows_lossy_plan(self, tmp_path, loss_rate):
+        # unmodeled losses would drift about 0.1 SoC over the day
+        s = self.run(tmp_path, loss_rate)
+        assert self.soc_deviation(s) < 0.01
+        # balanced: losses recharged
+        assert s.strat.world_state.batteries["BAT1"].soc == pytest.approx(0.5, abs=0.01)
+
+    def test_idle_storage_loses_per_time_step(self, tmp_path):
+        # no load, unbalanced: full storage only decays, 1 % of content per 15 min step
+        s = self.run(tmp_path, {"relative": 1},
+                     get_battery_scenario(base_load=0, peak_load=0, soc=1), balanced=False)
+        plan = s.strat.batteries["stationary"]["BAT1"]
+        assert plan[0] == pytest.approx(0.99, abs=1e-6)
+        assert plan[-1] == pytest.approx(0.99 ** 96, abs=1e-6)
+        assert s.strat.world_state.batteries["BAT1"].soc == pytest.approx(0.99 ** 96, abs=1e-6)
+
+    @pytest.mark.parametrize("loss_rate", [
+        {"relative": 0.5}, {"fixed_relative": 0.05}, {"fixed_absolute": 0.05}])
+    def test_sized_storage_follows_lossy_plan(self, tmp_path, loss_rate):
+        s = self.run(tmp_path, loss_rate, get_battery_scenario(), {"min_capacity_kWh": 10})
+        assert s.strat.storage_capacities["BAT1"] > 40
+        assert self.soc_deviation(s) < 0.01
+
+    def test_sizing_accounts_for_losses(self, tmp_path):
+        # losses make peak shaving more expensive: smaller storage, none if it loses
+        # most of its capacity per day (1 % per step)
+        def capacity(loss_rate):
+            s = self.run(tmp_path, loss_rate, get_battery_scenario(), {})
+            return s.strat.storage_capacities["BAT1"]
+        lossless = capacity(dict())
+        assert lossless > 40
+        assert capacity({"relative": 1}) < lossless - 5
+        assert capacity({"fixed_relative": 1}) == pytest.approx(0, abs=1e-3)
+
+    def test_sized_fixed_absolute_needs_min_capacity(self, tmp_path):
+        with pytest.raises(ValueError, match="GC1.*fixed_absolute.*min_capacity_kWh"):
+            self.run(tmp_path, {"fixed_absolute": 0.05}, get_battery_scenario(), {})
+
+
 class TestGetGcRates:
     WEIGHTS = {"energy_charges": 1, "capacity_charge": 1}
 

@@ -1,4 +1,4 @@
-from copy import deepcopy
+from copy import copy, deepcopy
 from datetime import timedelta
 import json
 import logging
@@ -583,12 +583,19 @@ class OemofSolph(Strategy):
             for b_id in group["batteries"]:
                 battery = self.world_state.batteries[b_id]
                 battery_parameters = get_battery_parameters(battery.loading_curve)
+                loss_rate = battery.loss_rate or dict()
                 sized = None
                 if gc_update[battery.parent]["sizing"]:
                     # capacity as investment, power scales with it (C-rate of given curve)
                     sizing = gc_settings[battery.parent]["stationary_storage_sizing"]
                     c_rate = get_battery_parameters(battery.loading_c_rate)["power"]
                     max_capacity = sizing["max_capacity_kWh"]
+                    # fixed absolute loss can't be met without capacity (oemof refuses)
+                    if loss_rate.get("fixed_absolute", 0) > 0 and (
+                            sizing["min_capacity_kWh"] <= 0):
+                        raise ValueError(
+                            f"oemof: GC {battery.parent}: storage {b_id} with fixed_absolute "
+                            f"loss_rate needs stationary_storage_sizing min_capacity_kWh > 0")
                     capacity = solph.Investment(
                         ep_costs=gc_update[battery.parent]["storage_cost"],
                         minimum=sizing["min_capacity_kWh"],
@@ -604,6 +611,15 @@ class OemofSolph(Strategy):
                     power_kwargs = {
                         "constant_soc_until": battery_parameters["until"],
                         "fraction_saturation_charging": battery_parameters["end_p"]}
+                # losses: SpiceEV per time step (%, %, kWh), oemof per hour (x timeincrement)
+                # relative loss: oemof before charging, SpiceEV after (accepted, see doc/source/
+                # charging_strategies_incentives.rst, "Stationary storage")
+                power_kwargs.update({
+                    "loss_rate": 1 - (1 - loss_rate.get("relative", 0) / 100) ** self.ts_per_hour,
+                    "fixed_losses_relative": (
+                        loss_rate.get("fixed_relative", 0) / 100 * self.ts_per_hour),
+                    "fixed_losses_absolute": loss_rate.get("fixed_absolute", 0) * self.ts_per_hour,
+                })
                 battery_model = solph.components.GenericStorage(
                     label=f"Stationary_{b_id}",
                     nominal_capacity=capacity,
@@ -921,12 +937,15 @@ class OemofSolph(Strategy):
         # warn once per component if SoC deviates from plan (no catch-up)
         for b_type, b_id, battery, _, _, _ in planned:
             planned_soc = self.batteries[b_type][b_id][idx]
-            deviation = abs(battery.soc - planned_soc)
+            # plan: SoC at end of step, after losses (applied by scenario after step)
+            end_battery = copy(battery)
+            end_battery.apply_losses()
+            deviation = abs(end_battery.soc - planned_soc)
             if (deviation > self.SOC_DEVIATION_WARNING
                     and (b_type, b_id) not in self.deviation_warned):
                 self.deviation_warned.add((b_type, b_id))
                 warnings.warn(
-                    f"oemof: {b_type} {b_id}: {self.current_time}: SoC {battery.soc:.3f} "
+                    f"oemof: {b_type} {b_id}: {self.current_time}: SoC {end_battery.soc:.3f} "
                     f"deviates from plan {planned_soc:.3f}, further deviations not reported")
 
         return {'current_time': self.current_time, 'commands': charging_stations}

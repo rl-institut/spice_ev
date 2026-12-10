@@ -138,7 +138,8 @@ power and take power planned for others.
   batteries first, and the strategy warns once per GC if a charge is cut by more than `CAP_WARNING_POWER`
   (default 0.01 kW).
 - Batteries above or below their plan don't catch up, they keep charging the planned power. The strategy warns once per
-  battery if its SOC deviates from the plan by more than `SOC_DEVIATION_WARNING` (default 0.01).
+  battery if its SOC deviates from the plan by more than `SOC_DEVIATION_WARNING` (default 0.01). The SOC is compared
+  after the losses of the time step (`loss_rate`), as in the plan.
 
 Grid connector groups
 ^^^^^^^^^^^^^^^^^^^^^
@@ -342,6 +343,13 @@ Stationary storage
   always balanced (otherwise each built kWh would bring free initial energy), with a warning if
   `stationary_storage_balanced` is false. If no storage is defined at the GC, a warning is given and the GC is computed
   without storage.
+- **Losses:** the `loss_rate` of a stationary storage (per time step) is part of the LP, converted to oemof's losses
+  per hour: `relative` (% of content) to `loss_rate`, `fixed_relative` (% of capacity) to `fixed_losses_relative`,
+  `fixed_absolute` (kWh) to `fixed_losses_absolute`. Otherwise the applied power would drift from the planned SOC.
+  The simulation takes the relative loss after charging, the LP from the content at the start of the step; the
+  difference is about relative loss per step × SOC change and is accepted. A sized storage includes the losses
+  (`fixed_relative` scales with the optimized capacity); with `fixed_absolute`, `min_capacity_kWh` must be > 0 (a
+  storage of 0 kWh can't cover a fixed loss). Losses of vehicle batteries are not part of the LP.
 - **Result:** the optimized capacity is set on the battery (with its charging curve) and used in the simulation and
   its results. It is also stored in the strategy attribute `storage_capacities` (battery ID: capacity), from where
   SimBA reads it. An optimized capacity of 0 kWh means no storage. A battery with capacity 0 in the scenario file is

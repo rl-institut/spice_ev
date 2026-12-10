@@ -251,6 +251,15 @@ class Battery():
         self.soc = old_soc
         return power
 
+    def apply_losses(self):
+        """ Reduce SoC by the losses of one time step (loss_rate), not below 0. """
+        if not self.loss_rate or self.capacity == 0:
+            return
+        self.soc *= 1 - self.loss_rate.get("relative", 0) / 100
+        self.soc -= self.loss_rate.get("fixed_relative", 0) / 100
+        self.soc -= self.loss_rate.get("fixed_absolute", 0) / self.capacity
+        self.soc = max(self.soc, 0)
+
     def _adjust_soc(self, timedelta, charging_curve, target_soc):
         """ Helper function that loads or unloads battery to a given target SoC.
 
