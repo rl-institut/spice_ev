@@ -36,6 +36,7 @@ Template:
 - `charging_curve_c_rate` / `discharge_curve_c_rate` for vehicle types and stationary batteries: charging power in C (kW per kWh of nominal capacity, grid side), scales with the capacity; `loading_curve.get_c_rate_points` reads both input forms, `LoadingCurve.scaled`
 - `Battery` keeps its curves in C: setting `Battery.capacity` scales the (un)loading curves, read-only `Battery.loading_c_rate` / `Battery.unloading_c_rate`; `load` / `unload` do nothing at capacity 0
 - `costs.get_fee_type` and `costs.find_pv_feed_in_charge`: one implementation of the 100,000 kWh rule and the PV feed-in tiers
+- optional dependencies as extras in `setup.py` (`plot`, `oemof`, `all`), installation of optional packages and solver documented in README and getting started
 ### Changed
 - distributed: sub-strategies only know the GCs of their station type (with their CS, batteries and PV); oemof_solph only as `strategy_deps` and only without opportunity stations; storage capacity optimized by a sub-strategy is taken over
 - stationary batteries with capacity 0 in the scenario are skipped with a warning

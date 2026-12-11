@@ -111,7 +111,8 @@ charging of the whole simulated period with a linear program (LP), built with
 (default: cbc). All vehicle events, fixed loads, local generation and price signals are known in advance (perfect
 foresight). During the simulation, vehicles and stationary batteries charge with their planned power (see
 :ref:`applying the plan <oemof_applying_plan>`). The strategy needs the
-Python package `oemof.solph` and the solver to be installed, and an objective file
+Python package `oemof.solph` (`pip install -e .[oemof]`) and the solver to be installed (see
+:ref:`installation of the solver <solver_installation>`), and an objective file
 (:ref:`oemof_objective.json <oemof_objective>`) that selects and weights the cost components of the objective. The
 strategy options are listed in :ref:`strategy options of oemof_solph <oemof_strategy_options>`.
 
