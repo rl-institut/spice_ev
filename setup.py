@@ -10,4 +10,10 @@ setup(
     license="MIT",
     packages=find_packages(),
     package_data={},
+    # core needs only the standard library, everything else is optional
+    extras_require={
+        "plot": ["matplotlib"],
+        "oemof": ["oemof.solph", "pandas"],
+        "all": ["matplotlib", "oemof.solph", "pandas"],
+    },
 )

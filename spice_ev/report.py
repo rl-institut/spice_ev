@@ -312,8 +312,9 @@ def aggregate_local_results(scenario, gcID):
     # charging cycles
     # stationary batteries
     total_bat_cap = 0
-    for batID, battery in scenario.components.batteries.items():
-        if scenario.components.batteries[batID].parent == gcID:
+    # capacity as simulated: strategy may have changed it (storage sizing in oemof_solph)
+    for batID, battery in scenario.strat.world_state.batteries.items():
+        if battery.parent == gcID:
             if battery.capacity > 2 ** 63:
                 # unlimited capacity
                 max_cap = max(scenario.batteryLevels[batID])
@@ -458,7 +459,9 @@ def aggregate_timeseries(scenario, gcID):
     hasWindows = any(s is not None for s in scenario.gcWindowSchedule[gcID])
     hasGeneration = any(scenario.localGenerationPower[gcID])
     hasV2G = any([v.vehicle_type.v2g for v in scenario.components.vehicles.values()])
-    hasBatteries = any([b.parent == gcID for b in scenario.components.batteries.values()])
+    # batteries sized to 0 kWh by the strategy (oemof_solph) count as no battery
+    hasBatteries = any([b.parent == gcID and b.capacity > 0
+                        for b in scenario.strat.world_state.batteries.values()])
     hasFeedinComponents = [hasGeneration, hasV2G, hasBatteries]
 
     # accumulate header
@@ -643,7 +646,8 @@ def generate_soc_timeseries(scenario):
             # for every time step and vehicle, exactly one of the two has
             # a numeric value while the other contains a NoneType
             # (except if not known, like absent at beginning or end)
-            soc = socs[vidx] or scenario.disconnect[ts_idx][vidx]
+            # don't use "or": SoC 0 while connected is a valid value
+            soc = socs[vidx] if socs[vidx] is not None else scenario.disconnect[ts_idx][vidx]
             scenario.vehicle_socs[vid].append(soc)
 
 
@@ -671,13 +675,16 @@ def plot(scenario):
     for r in scenario.results:
         xlabels.append(r['current_time'])
 
-    # plot stationary batteries
-    if scenario.batteryLevels:
+    # plot stationary batteries (without batteries sized to 0 kWh by the strategy)
+    battery_levels = {
+        name: values for name, values in scenario.batteryLevels.items()
+        if scenario.strat.world_state.batteries[name].capacity > 0}
+    if battery_levels:
         plots_top_row = 3
         ax = plt.subplot(2, plots_top_row, 3)
         ax.set_title('Stationary Batteries')
         ax.set(ylabel='Stored power in kWh')
-        for name, values in scenario.batteryLevels.items():
+        for name, values in battery_levels.items():
             ax.plot(xlabels, values, label=name)
         ax.legend()
     else:

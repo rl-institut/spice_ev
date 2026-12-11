@@ -1,4 +1,5 @@
 import datetime
+import warnings
 from spice_ev import battery, loading_curve, util
 from spice_ev.events import FixedLoad
 
@@ -25,8 +26,13 @@ class Components:
             {k: VehicleType(v) for k, v in obj.get('vehicle_types', {}).items()})
         self.vehicles = dict(
             {k: Vehicle(v, self.vehicle_types) for k, v in obj.get('vehicles', {}).items()})
-        self.batteries = dict(
-            {k: StationaryBattery(v) for k, v in obj.get('batteries', {}).items()})
+        self.batteries = dict()
+        for k, v in obj.get('batteries', {}).items():
+            # capacity 0 means no storage
+            if v.get('capacity') == 0:
+                warnings.warn(f"stationary battery {k} has capacity 0, skipped")
+                continue
+            self.batteries[k] = StationaryBattery(v)
         self.photovoltaics = dict(
             {k: Photovoltaics(v) for k, v in obj.get('photovoltaics', {}).items()})
 
@@ -186,7 +192,6 @@ class VehicleType:
         keys = [
             ('name', str),
             ('capacity', float),
-            ('charging_curve', loading_curve.LoadingCurve),
         ]
         optional_keys = [
             ('min_charging_power', float, 0.0),
@@ -194,16 +199,22 @@ class VehicleType:
             ('v2g', bool, False),
             ('v2g_power_factor', float, 0.5),
             ('discharge_limit', float, 0.5),
-            ('discharge_curve', loading_curve.LoadingCurve, None),
             ('loss_rate', float, 0),
         ]
         util.set_attr_from_dict(obj, self, keys, optional_keys)
-        max_power = self.charging_curve.max_power
-        assert self.min_charging_power <= max_power
-        if self.discharge_curve is None:
-            # no info: use V2G power factor to scale charging curve for discharging
-            self.discharge_curve = self.charging_curve.clamped(
-                max_power, pre_scale=self.v2g_power_factor)
+        # curves in C (<name>_c_rate) and in kW (<name>, read by the strategies)
+        # no discharge curve given: None, Battery discharges at constant max charging power
+        for name in ["charging_curve", "discharge_curve"]:
+            c_rate_points = loading_curve.get_c_rate_points(
+                obj, self.capacity, name, f"vehicle type {self.name}")
+            c_rate = c_rate_points and loading_curve.LoadingCurve(c_rate_points)
+            setattr(self, f"{name}_c_rate", c_rate)
+            # absolute input kept as given (no floating point round trip)
+            points = obj.get(name)
+            setattr(self, name, loading_curve.LoadingCurve(points) if points is not None
+                    else c_rate and c_rate.scaled(self.capacity))
+        assert self.min_charging_power <= self.charging_curve.max_power
+        assert 0 <= self.battery_efficiency <= 1
 
 
 class Vehicle:
@@ -259,26 +270,58 @@ class StationaryBattery(battery.Battery):
     """StationaryBattery class"""
     def __init__(self, obj):
         keys = [
-            ('charging_curve', loading_curve.LoadingCurve),
             ('parent', str),
         ]
         optional_keys = [
-            ('capacity', float, -1.0),
             ('min_charging_power', float, 0.0),
             ('soc', float, 0.0),
             ('efficiency', float, 0.95),
-            ('discharge_curve', loading_curve.LoadingCurve, None),
             ('loss_rate', dict, {}),
         ]
         util.set_attr_from_dict(obj, self, keys, optional_keys)
-        assert self.min_charging_power <= self.charging_curve.max_power
+        capacity = obj.get('capacity')
+        # may be unknown (set unlimited): only absolute curves
+        unknown = capacity is None or capacity < 0
+        capacity = 2**64 if unknown else float(capacity)
+        label = f"stationary battery at {self.parent}"
+        curves = dict()
+        for name in ["charging_curve", "discharge_curve"]:
+            points = obj.get(name)
+            c_rate_points = None
+            if not (unknown and points is not None and obj.get(f"{name}_c_rate") is None):
+                # check input, convert absolute curve (C-rate without capacity: error)
+                c_rate_points = loading_curve.get_c_rate_points(
+                    obj, None if unknown else capacity, name, label)
+                if points is not None:
+                    # absolute battery curve deprecated (FutureWarning: shown to end users)
+                    converted = ", ".join(f"[{soc:g}, {c:g}]" for soc, c in c_rate_points)
+                    warnings.warn(
+                        f"{label}: {name} (kW) is deprecated and was converted with capacity "
+                        f"{capacity:g} kWh to {name}_c_rate [{converted}]: power now scales "
+                        f"with capacity. Use {name}_c_rate instead.", FutureWarning)
+            # absolute input kept as given (no floating point round trip)
+            curves[name] = loading_curve.LoadingCurve(points) if points is not None else (
+                c_rate_points and loading_curve.LoadingCurve(c_rate_points).scaled(capacity))
+        assert self.min_charging_power <= curves["charging_curve"].max_power
 
         battery.Battery.__init__(
-            self,
-            self.capacity if self.capacity >= 0 else 2**64,  # may be unknown (set unlimited)
-            self.charging_curve,
-            self.soc,
-            self.efficiency,
-            self.discharge_curve,
-            self.loss_rate,
-        )
+            self, capacity, curves["charging_curve"], self.soc, self.efficiency,
+            curves["discharge_curve"], self.loss_rate)
+
+    @property
+    def charging_curve(self):
+        """ Charging curve in kW at current capacity (same as loading_curve).
+
+        :return: charging curve
+        :rtype: spice_ev.loading_curve.LoadingCurve
+        """
+        return self.loading_curve
+
+    @property
+    def discharge_curve(self):
+        """ Discharge curve in kW at current capacity (same as unloading_curve).
+
+        :return: discharge curve
+        :rtype: spice_ev.loading_curve.LoadingCurve
+        """
+        return self.unloading_curve

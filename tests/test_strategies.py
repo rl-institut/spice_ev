@@ -36,6 +36,17 @@ def load_json(filename):
         return json.load(f)
 
 
+def to_c_rate(scenario_json):
+    # replace absolute curves of vehicle types and batteries by C-rate curves (same kW)
+    comps = scenario_json["components"]
+    for info in [*comps.get("vehicle_types", {}).values(), *comps.get("batteries", {}).values()]:
+        for name in ["charging_curve", "discharge_curve"]:
+            points = info.pop(name, None)
+            if points is not None:
+                info[f"{name}_c_rate"] = [[soc, power / info["capacity"]] for soc, power in points]
+    return scenario_json
+
+
 class TestCaseBase:
     def assertIsFile(self, path):
         assert path.exists()
@@ -378,6 +389,20 @@ class TestScenarios(TestCaseBase):
                 assert s.testing["max_total_load"] <= s.components.grid_connectors[gcID].max_power
                 assert s.testing["max_total_load"] > 0
 
+    @pytest.mark.parametrize("strat", ["greedy", "balanced", "peak_shaving"])
+    def test_c_rate_input_same_result(self, strat):
+        # scenario C1: vehicles with V2G and stationary battery
+        input = TEST_REPO_PATH / 'test_data/input_test_strategies/scenario_C1.json'
+        results = []
+        for scenario_json in [load_json(input), to_c_rate(load_json(input))]:
+            s = scenario.Scenario(scenario_json, input.parent)
+            s.run(strat, {"testing": True})
+            results.append(s)
+        absolute, c_rate = results
+        assert c_rate.testing["timeseries"]["total_load"] == pytest.approx(
+            absolute.testing["timeseries"]["total_load"])
+        assert c_rate.batteryLevels["BAT1"] == pytest.approx(absolute.batteryLevels["BAT1"])
+
     def test_peak_load_window(self):
         for scenario_file in [
                 "scenario_A.json", "scenario_B.json", "scenario_C1.json", "scenario_C3.json"]:
@@ -398,6 +423,23 @@ class TestScenarios(TestCaseBase):
             max_power += s.components.grid_connectors[gcID].max_power
         assert s.testing["max_total_load"] <= max_power
         assert s.testing["max_total_load"] > 0
+
+    def test_oemof_aborts_with_opps(self):
+        # scenario has opportunity stations: oemof not allowed (as strategy or sub-strategy)
+        input = TEST_REPO_PATH / 'test_data/input_test_strategies/bus_scenario_D.json'
+        msg = "oemof-solph strategy is only valid for depot stations"
+        for strat_name, options in [
+                ("oemof_solph", {}),
+                ("distributed", {"strategy_deps": "oemof_solph"}),
+                ("distributed", {"strategy_opps": "oemof_solph"})]:
+            s = scenario.Scenario(load_json(input), input.parent)
+            with pytest.raises(Exception, match=msg):
+                s.run(strat_name, options)
+        # oemof never allowed as strategy_opps, even without opportunity stations
+        input = TEST_REPO_PATH / 'test_data/input_test_strategies/scenario_C3.json'
+        s = scenario.Scenario(load_json(input), input.parent)
+        with pytest.raises(Exception, match="can't be used as strategy_opps"):
+            s.run("distributed", {"strategy_opps": "oemof_solph"})
 
     def test_pv_bat(self):
         input = TEST_REPO_PATH / 'test_data/input_test_strategies/scenario_PV_Bat.json'
@@ -542,6 +584,29 @@ class TestScenarios(TestCaseBase):
                 s = scenario.Scenario(j, tmp_path)
                 s.run('schedule', {"LOAD_STRAT": load_strat})
                 assert s.step_i == s.n_intervals
+
+    def test_schedule_c_rate_input_same_result(self, tmp_path):
+        src = TEST_REPO_PATH / "test_data/input_test_strategies/scenario_C3.json"
+        dst = tmp_path / "scenario.json"
+        dst.write_text(src.read_text())
+        generate_schedule.generate_schedule(Namespace(
+            scenario=dst,
+            input=TEST_REPO_PATH/"test_data/input_test_generate/example_grid_situation.csv",
+            output=tmp_path / "schedule.csv",
+            individual=True,
+            core_standing_time={"times": [{"start": [22, 0], "end": [5, 0]}], "no_drive_days": [6]},
+            visual=False,
+            config=None,
+        ))
+        results = []
+        for scenario_json in [load_json(dst), to_c_rate(load_json(dst))]:
+            s = scenario.Scenario(scenario_json, tmp_path)
+            s.run('schedule', {"LOAD_STRAT": "individual", "testing": True})
+            results.append(s)
+        absolute, c_rate = results
+        assert c_rate.testing["timeseries"]["total_load"] == pytest.approx(
+            absolute.testing["timeseries"]["total_load"])
+        assert c_rate.batteryLevels["BAT1"] == pytest.approx(absolute.batteryLevels["BAT1"])
 
     def test_schedule_battery(self):
         test_json = {
