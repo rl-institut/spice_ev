@@ -388,14 +388,15 @@ class TestOemofSolphFeedIn:
         import pyomo.environ as po
         from spice_ev.strategies import oemof_solph
         flows = dict()
-        results = oemof_solph.solph.Results
+        solve = oemof_solph.solph.Model.solve
 
-        def record_flows(model):
+        def record_flows(model, *args, **kwargs):
+            results = solve(model, *args, **kwargs)
             for i, o in model.FLOWS:
                 flows[(str(i.label), str(o.label))] = [
                     po.value(model.flow[i, o, t]) for t in model.TIMESTEPS]
-            return results(model)
-        monkeypatch.setattr(oemof_solph.solph, "Results", record_flows)
+            return results
+        monkeypatch.setattr(oemof_solph.solph.Model, "solve", record_flows)
 
         objective = deepcopy(TEMPLATE)
         objective["electricity_costs_method"]["value"] = method

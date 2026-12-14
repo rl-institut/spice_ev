@@ -792,7 +792,8 @@ class OemofSolph(Strategy):
                 model.objective = po.Objective(sense=po.minimize, expr=objective)
                 t_solve_start = perf_counter()
                 try:
-                    model.solve(solver=self.SOLVER)
+                    # use Results returned by solve: Results(model) breaks with oemof.solph >= 0.6.7
+                    results = model.solve(solver=self.SOLVER)
                 except RuntimeError as e:
                     # each vehicle feasible on its own (checked above): GC power insufficient
                     logging.error(
@@ -804,7 +805,6 @@ class OemofSolph(Strategy):
             finally:
                 root_logger.setLevel(log_level)
             # don't keep results: oemof objects can't be pickled (SimBA pickles scenario)
-            results = solph.Results(model)
 
             # optimized capacity: set on battery (with charging power), keep for SimBA
             for battery_model, (b_id, _, _, _) in sized_storages.items():
