@@ -1,5 +1,7 @@
+import contextlib
 from copy import copy, deepcopy
 from datetime import timedelta
+import io
 import json
 import logging
 from pathlib import Path
@@ -34,6 +36,8 @@ class OemofSolph(Strategy):
         # cost of auxiliary flows (avoids cycle charging): factor times cheapest energy price
         self.AUX_FLOW_COST_FACTOR = 1e-4
         self.SOLVER = "cbc"
+        # log CBC iteration count at most every SOLVER_LOG_INTERVAL seconds (0: off)
+        self.SOLVER_LOG_INTERVAL = 30
         # warn when applying the plan: charge capped by GC limit (kW), SoC off plan
         self.CAP_WARNING_POWER = 0.01
         self.SOC_DEVIATION_WARNING = 0.01
@@ -793,7 +797,15 @@ class OemofSolph(Strategy):
                 t_solve_start = perf_counter()
                 try:
                     # use Results returned by solve: Results(model) breaks with oemof.solph >= 0.6.7
-                    results = model.solve(solver=self.SOLVER)
+                    if self.SOLVER == "cbc" and self.SOLVER_LOG_INTERVAL > 0:
+                        # slogLevel 3: CBC flushes iteration lines while solving (not at the end)
+                        with contextlib.redirect_stdout(
+                                _CbcIterationLog(group["gcs"], self.SOLVER_LOG_INTERVAL)):
+                            results = model.solve(
+                                solver=self.SOLVER, solve_kwargs={"tee": True},
+                                cmdline_options={"slogLevel": 3})
+                    else:
+                        results = model.solve(solver=self.SOLVER)
                 except RuntimeError as e:
                     # each vehicle feasible on its own (checked above): GC power insufficient
                     logging.error(
@@ -949,6 +961,23 @@ class OemofSolph(Strategy):
                     f"deviates from plan {planned_soc:.3f}, further deviations not reported")
 
         return {'current_time': self.current_time, 'commands': charging_stations}
+
+
+class _CbcIterationLog(io.TextIOBase):
+    """ Log the current CBC iteration count, at most every interval seconds. """
+    def __init__(self, gcs, interval):
+        self.gcs = gcs
+        self.interval = interval
+        self.last = perf_counter()
+
+    def write(self, text):
+        for line in text.splitlines():
+            # iteration lines look like "2380  Obj 1.54 Primal inf 773.3 (604)"
+            if (line[:1].isdigit() and "Obj" in line
+                    and perf_counter() - self.last >= self.interval):
+                self.last = perf_counter()
+                logging.info(f"oemof: GC(s) {self.gcs}: solver iteration {line.split()[0]}")
+        return len(text)
 
 
 def get_battery_parameters(charging_curve) -> dict:

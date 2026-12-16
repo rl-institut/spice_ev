@@ -32,6 +32,7 @@ Template:
 - example `examples/configs/simulate_oemof.cfg` with `examples/data/oemof_objective.json`
 - oemof_solph: plan applied as grid-side power instead of SoC (discharges first, charges capped to remaining GC power, storage charge cut first), warnings on SoC deviation from plan and capped charging
 - oemof_solph: losses of stationary storage (`loss_rate`) in the plan, also for sized storage (`fixed_absolute` needs `min_capacity_kWh` > 0); SoC deviation warning compares after the losses of the time step
+- oemof_solph: current CBC iteration count logged while solving, at most every `SOLVER_LOG_INTERVAL` seconds (default 30, 0: off)
 - documentation of oemof_solph, its strategy options and the file format of `oemof_objective.json`
 - `charging_curve_c_rate` / `discharge_curve_c_rate` for vehicle types and stationary batteries: charging power in C (kW per kWh of nominal capacity, grid side), scales with the capacity; `loading_curve.get_c_rate_points` reads both input forms, `LoadingCurve.scaled`
 - `Battery` keeps its curves in C: setting `Battery.capacity` scales the (un)loading curves, read-only `Battery.loading_c_rate` / `Battery.unloading_c_rate`; `load` / `unload` do nothing at capacity 0

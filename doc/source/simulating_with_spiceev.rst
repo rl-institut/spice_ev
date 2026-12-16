@@ -308,6 +308,10 @@ file.
    * - SOLVER
      - cbc
      - Solver used by oemof.solph (must be installed)
+   * - SOLVER_LOG_INTERVAL
+     - 30
+     - Log the current iteration count of CBC at most every this many seconds while solving (0: off, other solvers:
+       no output)
    * - CAP_WARNING_POWER
      - 0.01
      - Warn (once per GC) if a planned charge is cut by more than this (kW) to the GC limit
