@@ -1,4 +1,5 @@
 from pathlib import Path
+import pytest
 import subprocess
 
 TEST_REPO_PATH = Path(__file__).parent
@@ -112,3 +113,21 @@ class TestExampleConfigs:
         # check against expected files
         for p in tmp_path.glob("simulation*"):
             assert compare_files(p, EXAMPLE_PATH / f"output/{p.name}"), f"{p.name} differs"
+
+    def test_simulate_oemof(self, tmp_path):
+        # oemof is an optional dependency
+        pytest.importorskip("oemof.solph")
+        # copy config to tmp, adjust paths
+        src_text = (EXAMPLE_PATH / "configs/simulate_oemof.cfg").read_text()
+        src_text = src_text.replace("examples/scenario.json", str(EXAMPLE_PATH / "scenario.json"))
+        # posix path: strategy_option is parsed as JSON (no backslashes)
+        src_text = src_text.replace("examples/data", (EXAMPLE_PATH / "data").as_posix())
+        src_text = src_text.replace("examples/simulation", str(tmp_path / "simulation"))
+        src_text = src_text.replace("visual = true", "visual = false")
+        dst = tmp_path / "simulate_oemof.cfg"
+        dst.write_text(src_text)
+        # call simulate.py from shell: example objective file has no capex entries
+        assert subprocess.call([
+            "python", TEST_REPO_PATH.parent / "simulate.py", "--config", dst
+        ]) == 0
+        assert (tmp_path / "simulation_oemof.json").exists()

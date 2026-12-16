@@ -26,6 +26,7 @@ DEFAULT_COST_CALCULATION = {
     "peak_load_window": "fixed_w_plw",
     "flex_window": "flex_window",
     "schedule": "schedule",
+    "oemof_solph": "fixed_wo_plw",
     "distributed": "fixed_wo_plw",  # should call cost calculation with specific cost type
 }
 
@@ -41,6 +42,17 @@ def get_flexible_load(power_grid_supply_list, power_fix_load_list):
     :rtype: list
     """
     return [max(s - power_fix_load_list[i], 0) for i, s in enumerate(power_grid_supply_list)]
+
+
+def get_fee_type(energy_supply_pa):
+    """ Get fee type from the annual energy supply from the grid (100,000 kWh rule).
+
+    :param energy_supply_pa: energy supply from the power grid per year in kWh
+    :type energy_supply_pa: float
+    :return: fee type (SLP or RLM)
+    :rtype: str
+    """
+    return "SLP" if abs(energy_supply_pa) <= MAX_ENERGY_SUPPLY_PER_YEAR_SLP else "RLM"
 
 
 def find_prices(price_sheet, fee_type, voltage_level, utilization_time_pa, energy_supply_pa):
@@ -61,12 +73,12 @@ def find_prices(price_sheet, fee_type, voltage_level, utilization_time_pa, energ
     :return: commodity charge, capacity charge, fee type
     :rtype: float, float, str
     """
-    energy_below_slp = abs(energy_supply_pa) <= MAX_ENERGY_SUPPLY_PER_YEAR_SLP
-    if fee_type == "SLP" and not energy_below_slp:
+    energy_fee_type = get_fee_type(energy_supply_pa)
+    if fee_type == "SLP" and energy_fee_type == "RLM":
         warnings.warn("Fee type is SLP, but uses too much energy. Fee type RLM applies instead.")
         fee_type = "RLM"
     if fee_type is None:
-        fee_type = "SLP" if energy_below_slp else "RLM"
+        fee_type = energy_fee_type
     price_sheet_entry = price_sheet["grid_fee"][fee_type]
     if fee_type == "SLP":
         commodity_charge = price_sheet_entry["commodity_charge_ct/kWh"]["net_price"]
@@ -118,6 +130,28 @@ def calculate_capacity_costs_rlm(capacity_charge, power):
     :rtype: float
     """
     return capacity_charge * power  # [€]
+
+
+def find_pv_feed_in_charge(price_sheet, power_pv_nominal):
+    """ Find PV feed-in remuneration from the tier matching the nominal power of the PV plant.
+
+    :param price_sheet: price sheet of one grid operator
+    :type price_sheet: dict
+    :param power_pv_nominal: nominal power of PV power plant in kWp
+    :type power_pv_nominal: float
+    :return: feed-in remuneration in ct/kWh (0 above highest tier)
+    :rtype: float
+    """
+    pv_nominal_power_max = price_sheet["feed-in_remuneration"]["PV"]["kWp"]
+    pv_remuneration = price_sheet["feed-in_remuneration"]["PV"]["remuneration"]
+    for max_power, remuneration in zip(pv_nominal_power_max, pv_remuneration):
+        if power_pv_nominal <= max_power:
+            return remuneration
+    # above highest tier: no remuneration
+    warnings.warn(f"No feed-in remuneration for PV defined for nominal power of "
+                  f"{power_pv_nominal} kWp (highest tier: {pv_nominal_power_max[-1]} kWp), "
+                  "using 0 ct/kWh")
+    return 0
 
 
 def calculate_feed_in_remuneration(feed_in_charge, power_feed_in_list,
@@ -673,19 +707,7 @@ def calculate_costs(cc_type, voltage_level, interval,
     # get nominal power of pv power plant
     # PV power plant existing
     if power_pv_nominal != 0:
-        # find charge for PV remuneration depending on nominal power pf PV plant
-        pv_nominal_power_max = price_sheet["feed-in_remuneration"]["PV"]["kWp"]
-        pv_remuneration = price_sheet["feed-in_remuneration"]["PV"]["remuneration"]
-        for max_power, remuneration in zip(pv_nominal_power_max, pv_remuneration):
-            if power_pv_nominal <= max_power:
-                feed_in_charge_pv = remuneration  # [ct/kWh]
-                break
-        else:
-            # above highest tier: no remuneration
-            feed_in_charge_pv = 0  # [ct/kWh]
-            warnings.warn(f"No feed-in remuneration for PV defined for nominal power of "
-                          f"{power_pv_nominal} kWp (highest tier: {pv_nominal_power_max[-1]} kWp), "
-                          "using 0 ct/kWh")
+        feed_in_charge_pv = find_pv_feed_in_charge(price_sheet, power_pv_nominal)  # [ct/kWh]
     # PV power plant not existing
     else:
         feed_in_charge_pv = 0  # [ct/kWh]

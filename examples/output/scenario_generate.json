@@ -89,12 +89,12 @@
     },
     "charging_stations": {
       "CS_golf_0": {
-        "max_power": 22,
+        "max_power": 22.0,
         "min_power": 0,
         "parent": "GC1"
       },
       "CS_sprinter_0": {
-        "max_power": 11,
+        "max_power": 11.0,
         "min_power": 0,
         "parent": "GC1"
       }

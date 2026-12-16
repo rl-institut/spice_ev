@@ -8,7 +8,7 @@ import random
 import warnings
 
 from spice_ev.battery import Battery
-from spice_ev.loading_curve import LoadingCurve
+from spice_ev.loading_curve import get_c_rate_points, LoadingCurve
 
 
 def parse_vehicle_types(tech_data):
@@ -98,6 +98,10 @@ def generate_from_simbev(args):
     for v_type, count in metadata['car_sum'].items():
         if count > 0:
             vehicle_types.update({v_type: predefined_vehicle_types[v_type]})
+    # curves in C at capacity of vehicle type: power scales with capacity from file name
+    c_rate_curves = {v_type: {
+        name: get_c_rate_points(vt, vt["capacity"], name, f"vehicle type {v_type}")
+        for name in ["charging_curve", "discharge_curve"]} for v_type, vt in vehicle_types.items()}
 
     # update info of external CSV files
     ext_info = {
@@ -166,10 +170,11 @@ def generate_from_simbev(args):
             vehicle_capacity = vehicle_types[v_type]["capacity"]
             # take capacity from vehicle file name
             file_capacity = int(v_info[-1][:-3])
-            if vehicle_capacity != file_capacity and args.verbose > 0:
-                warnings.warn(f"Capacities of vehicle type '{v_type}' don't match!"
-                              f"In file name: '{file_capacity}', in script: '{vehicle_capacity}'. "
-                              "Using value from file.")
+            if vehicle_capacity != file_capacity:
+                if args.verbose > 0:
+                    warnings.warn(f"Capacities of vehicle type '{v_type}' don't match!"
+                                  f"In file name: '{file_capacity}', in script: "
+                                  f"'{vehicle_capacity}'. Using value from file.")
                 vehicle_capacity = file_capacity
                 vehicle_types[v_type]["capacity"] = file_capacity
 
@@ -191,7 +196,8 @@ def generate_from_simbev(args):
                     }
                     battery = Battery(
                         capacity=vehicle_capacity,
-                        loading_curve=LoadingCurve(vehicle_types[v_type]["charging_curve"]),
+                        loading_curve=LoadingCurve(
+                            c_rate_curves[v_type]["charging_curve"]).scaled(vehicle_capacity),
                         soc=vehicle_soc,
                         efficiency=vehicle_types[v_type].get("efficiency", 0.95)
                     )
@@ -410,6 +416,16 @@ def generate_from_simbev(args):
     if trips_above_min_soc and args.verbose > 0:
         print(f"{trips_above_min_soc} of {trips_total} trips "
               f"use more than {args.min_soc * 100}% capacity")
+
+    # write curves in kW: C-rate × final capacity (from file name)
+    for v_type, vt in vehicle_types.items():
+        for name, c_rate_points in c_rate_curves[v_type].items():
+            vt.pop(f"{name}_c_rate", None)
+            if c_rate_points is not None:
+                points = [[soc, round(c * vt["capacity"], 6)] for soc, c in c_rate_points]
+                # same capacity: absolute input kept as given
+                if vt.get(name) != points:
+                    vt[name] = points
 
     # create final dict
     return {
