@@ -17,6 +17,13 @@ Template:
 - [(#)]()
 ```
 
+## [Unreleased]
+
+### Changed
+- **Breaking:** all energy price series (price signals, `price_list`) are in ct/kWh
+- **Breaking:** balanced_market cost calculation no longer multiplies the price series by 100
+- cost calculation warns if a price series looks like €/kWh (not all zero, all values below 1)
+
 ## [1.1.0] - Update - 2024-02-11
 
 ### Added

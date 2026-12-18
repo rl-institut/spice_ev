@@ -207,6 +207,19 @@ def calculate_costs(cc_type, voltage_level, interval,
         price_sheet = json.load(ps).get(grid_operator)
         assert bool(price_sheet)  # grid_operator section exists and is not empty
 
+    # warn about price series that look like €/kWh (expected: ct/kWh)
+    if type(price_list) is dict:
+        price_series = {k: price_list.get(k) for k in ["procurement", "commodity"]}
+    else:
+        price_series = {"energy": price_list}
+    for name, series in price_series.items():
+        if series is None:
+            continue
+        max_abs_price = max([abs(p) for p in series], default=0)
+        if 0 < max_abs_price < 1:
+            # name in message: identical warnings are only shown once by default
+            warnings.warn(f"{name} price series looks like €/kWh, expected ct/kWh")
+
     # TEMPORAL PARAMETERS
     # fraction of scenario duration in relation to one year
     fraction_year = len(timestamps_list) * interval / datetime.timedelta(days=365)

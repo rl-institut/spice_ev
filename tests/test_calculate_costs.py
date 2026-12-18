@@ -1,6 +1,7 @@
 import datetime
 import json
 import pytest
+import warnings
 from pathlib import Path
 import subprocess
 from argparse import Namespace
@@ -603,6 +604,43 @@ class TestSimulationCosts:
         setup["cc_type"] = "fixed_w_plw"
         setup["price_list"] = None
         result = cc.calculate_costs(**setup)
+
+    def test_price_list_eur_warning(self):
+        # price series below 1 look like €/kWh instead of ct/kWh
+        setup = {
+            "cc_type": "variable_wo_plw",
+            "voltage_level": "MV",
+            "interval": datetime.timedelta(hours=1),
+            "timestamps_list": [None]*3,
+            "power_grid_supply_list": [-1]*3,
+            "price_list": {"procurement": [0.1, 0.2, -0.3], "commodity": [0.05, 0, 0.07]},
+            "power_fix_load_list": [0]*3,
+            "power_generation_feed_in_list": [0]*3,
+            "power_v2g_feed_in_list": [0]*3,
+            "power_battery_feed_in_list": [0]*3,
+            "window_signal_list": [0]*3,
+            "price_sheet_path":
+                TEST_REPO_PATH / 'test_data/input_test_cost_calculation/price_sheet.json'
+        }
+        msg = "price series looks like €/kWh, expected ct/kWh"
+        with pytest.warns(UserWarning, match=msg) as record:
+            cc.calculate_costs(**setup)
+        eur_warnings = [str(w.message) for w in record if msg in str(w.message)]
+        assert eur_warnings == ["procurement " + msg, "commodity " + msg]
+
+        # plain list (balanced_market)
+        setup["cc_type"] = "balanced_market"
+        setup["price_list"] = [0.1, 0.2, 0.3]
+        with pytest.warns(UserWarning, match=msg) as record:
+            cc.calculate_costs(**setup)
+        assert [str(w.message) for w in record if msg in str(w.message)] == ["energy " + msg]
+
+        # ct and all-zero series: no warning
+        setup["cc_type"] = "variable_wo_plw"
+        setup["price_list"] = {"procurement": [10, 0.5, -3], "commodity": [0, 0, 0]}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cc.calculate_costs(**setup)
 
 
 class TestPostSimulationCosts:
