@@ -205,7 +205,8 @@ if __name__ == '__main__':  # pragma: no cover
                         help='set minimal power at charging station in kW (default: 0.1 * cs_power')
     parser.add_argument('--days', metavar='N', type=int, default=7,
                         help='set duration of scenario as number of days')  # ignored for simbev
-    parser.add_argument('--seed', default=None, type=int, help='set random seed')
+    parser.add_argument('--seed', default=None, type=int,
+                        help='set random seed (simbev: negative seed is fixed price in ct/kWh)')
 
     # input files (CSV, JSON)
     parser.add_argument('--vehicle-types', default=None,
