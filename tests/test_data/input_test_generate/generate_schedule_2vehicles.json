@@ -39,7 +39,7 @@
         "voltage level": "MV",
         "cost": {
           "type": "fixed",
-          "value": 0.3
+          "value": 30
         }
       }
     },

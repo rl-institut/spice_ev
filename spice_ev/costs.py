@@ -168,7 +168,7 @@ def calculate_costs(cc_type, voltage_level, interval,
     :type timestamps_list: list
     :param power_grid_supply_list: power supplied from the grid
     :type power_grid_supply_list: list
-    :param price_list: prices for energy supply in EUR/kWh
+    :param price_list: prices for energy supply in ct/kWh
     :type price_list: list
     :param power_fix_load_list: power supplied from the grid for the fixed load
     :type power_fix_load_list: list
@@ -366,16 +366,13 @@ def calculate_costs(cc_type, voltage_level, interval,
 
         power_flex_load_list = get_flexible_load(power_grid_supply_list, power_fix_load_list)
 
-        # adjust given price list (EUR/kWh --> ct/kWh)
-        # commodity price list may be part of price list dict
+        # commodity price list [ct/kWh] may be part of price list dict
         if type(price_list) is dict:
             price_list = price_list.get("commodity")
         if price_list is None:
             # use fixed price list
             warnings.warn("balanced_market pricing without price timeseries, used fixed prices")
             price_list = [commodity_charge]*len(timestamps_list)
-        else:
-            price_list = [price * 100 for price in price_list]
 
         # find power at times of high tariff
         max_price = max(price_list)

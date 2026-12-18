@@ -93,7 +93,7 @@ def simulate(args):
                 interval=s.interval,
                 timestamps_list=timeseries.get("time"),
                 power_grid_supply_list=timeseries.get("grid supply [kW]"),
-                price_list=timeseries.get("price [EUR/kWh]"),
+                price_list=timeseries.get("price [ct/kWh]"),
                 power_fix_load_list=power_fix_load_list,
                 power_generation_feed_in_list=timeseries.get("generation feed-in [kW]"),
                 power_v2g_feed_in_list=timeseries.get("V2G feed-in [kW]"),
