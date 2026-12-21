@@ -119,7 +119,7 @@ def generate_from_simbev(args):
 
     if args.include_price_csv is None:
         if args.seed is not None and args.seed < 0:
-            # use single, fixed price
+            # use single, fixed price: -seed in ct/kWh
             events["grid_operator_signals"].append({
                 "signal_time": start.isoformat(),
                 "grid_connector_id": "GC1",
@@ -389,7 +389,7 @@ def generate_from_simbev(args):
                 "start_time": start_time.isoformat(),
                 "cost": {
                     "type": "fixed",
-                    "value": round(0.15 + random.gauss(0, 0.05), 5)
+                    "value": round(15 + random.gauss(0, 5), 3)
                 }
             })
         else:
@@ -400,7 +400,7 @@ def generate_from_simbev(args):
                 "start_time": start_time.isoformat(),
                 "cost": {
                     "type": "fixed",
-                    "value": round(0.15 + random.gauss(0, 0.05), 5)
+                    "value": round(5 + random.gauss(0, 3), 3)
                 }
             })
 
