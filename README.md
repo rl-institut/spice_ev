@@ -16,13 +16,31 @@ The full documentation can be found [here](https://spice-ev.readthedocs.io/en/la
 
 # Installation
 
-Clone this repository. SpiceEV just has an optional dependency on
-Matplotlib. Everything else uses the Python (>= 3.6) standard library.
+Clone this repository. The core of SpiceEV uses only the Python (>= 3.6) standard library.
 
 To install `spice_ev` as a package run:
 ```sh
 pip install -e .
 ```
+
+Optional dependencies can be installed as extras:
+
+| Extra    | Packages                 | Needed for                                  |
+|----------|--------------------------|---------------------------------------------|
+| `plot`   | `matplotlib`             | plots (e.g. `--visual`)                     |
+| `oemof`  | `oemof.solph`, `pandas`  | charging strategy `oemof_solph`             |
+| `all`    | all of the above         |                                             |
+
+```sh
+pip install -e .[all]       # all optional packages
+pip install -e .[oemof]     # only the packages for oemof_solph
+```
+
+The strategy `oemof_solph` also needs an LP solver that is not installed by pip. The default is
+[CBC](https://github.com/coin-or/Cbc); its executable `cbc` must be on the `PATH`. Another solver
+supported by Pyomo can be set with the strategy option `SOLVER`.
+
+Tests and documentation need `pip install pytest flake8 darglint` and `pip install -r doc/requirements.txt`.
 
 # Run Examples
 

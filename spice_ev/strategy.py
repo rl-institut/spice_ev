@@ -7,7 +7,7 @@ from warnings import warn
 from spice_ev import events, util
 
 STRATEGIES = [
-    'greedy', 'balanced', 'balanced_market', 'distributed',
+    'greedy', 'balanced', 'balanced_market', 'distributed', 'oemof_solph',
     'peak_load_window', 'peak_shaving', 'flex_window', 'schedule'
 ]
 
@@ -353,12 +353,4 @@ class Strategy():
         for battery in (
                         list(self.world_state.batteries.values()) +
                         [v.battery for v in self.world_state.vehicles.values()]):
-            if battery.loss_rate:
-                relative_loss = battery.loss_rate.get("relative", 0)
-                battery.soc *= 1 - relative_loss/100
-                fixed_relative_loss = battery.loss_rate.get("fixed_relative", 0)
-                battery.soc -= fixed_relative_loss / 100
-                fixed_absolute_loss = battery.loss_rate.get("fixed_absolute", 0)
-                battery.soc -= fixed_absolute_loss / battery.capacity
-                # can only discharge, but not become negative
-                battery.soc = max(battery.soc, 0)
+            battery.apply_losses()

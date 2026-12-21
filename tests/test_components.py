@@ -1,7 +1,8 @@
 import datetime
 import pytest
+import warnings
 
-from spice_ev import battery, loading_curve
+from spice_ev import battery, components, loading_curve
 
 
 class TestLoadingCurve:
@@ -42,6 +43,87 @@ class TestLoadingCurve:
         lc2 = lc.clamped(32)
         for x in range(101):
             assert pytest.approx(min(32, lc.power_from_soc(x/100))) == lc2.power_from_soc(x/100)
+
+
+class TestGetCRatePoints:
+    def test_absolute_curve_converted_without_warning(self):
+        info = {"charging_curve": [[0, 150], [0.8, 150], [1, 30]]}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            points = loading_curve.get_c_rate_points(info, 300, label="vehicle type 12m")
+        assert [p[0] for p in points] == [0, 0.8, 1]
+        assert [p[1] for p in points] == pytest.approx([0.5, 0.5, 0.1])
+
+    def test_c_rate_curve_unchanged(self):
+        info = {"charging_curve_c_rate": [[0, 0.5], [1, 0.1]]}
+        assert loading_curve.get_c_rate_points(info, 300) == [[0, 0.5], [1, 0.1]]
+
+    def test_invalid_input(self):
+        both = {"charging_curve": [[0, 1], [1, 1]], "charging_curve_c_rate": [[0, 1], [1, 1]]}
+        with pytest.raises(ValueError, match="not both"):
+            loading_curve.get_c_rate_points(both, 300)
+        with pytest.raises(ValueError, match="missing"):
+            loading_curve.get_c_rate_points({}, 300)
+        with pytest.raises(ValueError, match="needs a capacity"):
+            loading_curve.get_c_rate_points({"charging_curve_c_rate": [[0, 1], [1, 1]]}, None)
+
+    def test_discharge_curve_not_given(self):
+        assert loading_curve.get_c_rate_points({}, 300, name="discharge_curve") is None
+
+
+class TestCRateInput:
+    def test_vehicle_type(self):
+        info = {"name": "t", "capacity": 300, "min_charging_power": 10}
+        vt = components.VehicleType({**info, "charging_curve_c_rate": [[0, 0.5], [0.8, 0.5],
+                                                                       [1, 0.1]]})
+        assert vt.charging_curve.points == [(0, 150), (0.8, 150), (1, 30)]
+        assert vt.charging_curve_c_rate.points == [(0, 0.5), (0.8, 0.5), (1, 0.1)]
+        assert vt.discharge_curve is None
+        vt = components.VehicleType({**info, "charging_curve_c_rate": [[0, 0.5], [1, 0.5]],
+                                     "discharge_curve_c_rate": [[0, 0.2], [1, 0.2]]})
+        assert vt.discharge_curve.points == [(0, 60), (1, 60)]
+        # absolute curve: regular input, converted without warning, same kW curve
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            vt = components.VehicleType({**info, "charging_curve": [[0, 150], [1, 30]]})
+        assert vt.charging_curve.points == [(0, 150), (1, 30)]
+        assert vt.charging_curve_c_rate.points == [(0, 0.5), (1, 0.1)]
+        # min_charging_power above max power of C-rate curve
+        with pytest.raises(AssertionError):
+            components.VehicleType({**info, "charging_curve_c_rate": [[0, 0.01], [1, 0.01]]})
+        with pytest.raises(ValueError):
+            components.VehicleType(info)
+
+    def test_stationary_battery(self):
+        info = {"parent": "GC1", "capacity": 300}
+        bat = components.StationaryBattery({**info, "charging_curve_c_rate": [[0, 0.5], [1, 0.5]]})
+        assert bat.charging_curve.points == [(0, 150), (1, 150)]
+        assert bat.loading_curve.points == [(0, 150), (1, 150)]
+        assert bat.unloading_curve.points == [(0, 150), (1, 150)]
+        # capacity change: kW curves follow (charging_curve too)
+        bat.capacity = 600
+        assert bat.charging_curve.points == [(0, 300), (1, 300)]
+        assert bat.discharge_curve.points == [(0, 300), (1, 300)]
+        # absolute curve: deprecated, converted with warning showing the C-rate curve
+        with pytest.warns(FutureWarning, match=r"GC1.*300 kWh.*\[\[0, 0\.5\], \[1, 0\.5\]\]"):
+            bat = components.StationaryBattery({**info, "charging_curve": [[0, 150], [1, 150]]})
+        assert bat.charging_curve.points == [(0, 150), (1, 150)]
+        bat.capacity = 600
+        assert bat.charging_curve.points == [(0, 300), (1, 300)]
+        # unknown capacity: only absolute curve
+        with pytest.raises(ValueError, match="needs a capacity"):
+            components.StationaryBattery(
+                {"parent": "GC1", "charging_curve_c_rate": [[0, 1], [1, 1]]})
+        # absolute curve with unknown capacity: not converted, no warning
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            bat = components.StationaryBattery(
+                {"parent": "GC1", "charging_curve": [[0, 100], [1, 100]]})
+        assert bat.capacity == 2**64
+        assert bat.loading_curve.points == [(0, 100), (1, 100)]
+        with pytest.raises(ValueError, match="not both"):
+            components.StationaryBattery({**info, "charging_curve": [[0, 1], [1, 1]],
+                                          "charging_curve_c_rate": [[0, 1], [1, 1]]})
 
 
 class TestBattery:
@@ -280,6 +362,34 @@ class TestBattery:
         td = datetime.timedelta(minutes=15)
         p = b.load(td)["avg_power"]
         assert p == 0
+
+    def test_capacity_change_keeps_c_rate(self):
+        lc = loading_curve.LoadingCurve([(0, 50), (0.8, 50), (1, 10)])
+        td = datetime.timedelta(hours=1)
+        b1 = battery.Battery(100, lc, 0)
+        b2 = battery.Battery(100, lc, 0)
+        b2.capacity = 200
+        assert b2.loading_curve.points == [(0, 100), (0.8, 100), (1, 20)]
+        # no unloading curve given: constant at max charging power
+        assert b2.unloading_curve.points == [(0, 100), (1, 100)]
+        assert b2.loading_c_rate.points == [(0, 0.5), (0.8, 0.5), (1, 0.1)]
+        assert b2.unloading_c_rate.max_power == 0.5
+        # same C-rate: same SoC after one hour, double power
+        p1 = b1.load(td)["avg_power"]
+        p2 = b2.load(td)["avg_power"]
+        assert pytest.approx(b2.soc) == b1.soc
+        assert pytest.approx(p2) == 2 * p1
+
+    def test_capacity_zero(self):
+        lc = loading_curve.LoadingCurve([(0, 50), (1, 50)])
+        td = datetime.timedelta(hours=1)
+        b = battery.Battery(100, lc, 0.5)
+        b.capacity = 0
+        assert b.load(td) == {"avg_power": 0, "soc_delta": 0}
+        assert b.load(td, target_power=10) == {"avg_power": 0, "soc_delta": 0}
+        assert b.unload(td) == {"avg_power": 0, "soc_delta": 0}
+        assert b.unload(td, target_power=10) == {"avg_power": 0, "soc_delta": 0}
+        assert b.soc == 0.5
 
     def test_infinite_capacity(self):
         lc = loading_curve.LoadingCurve([(0, 100), (1, 100)])

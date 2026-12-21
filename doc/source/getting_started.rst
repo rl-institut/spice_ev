@@ -13,9 +13,43 @@ You can clone the current repository of SpiceEV to your local machine using:
 
 	git clone https://github.com/rl-institut/spice_ev
 
-This program just has an optional dependency on Matplotlib for plotting, an optional dependency on sphinx for the
-documentation and an optional dependency on pytest for testing. Everything else uses the Python (>= 3.6) standard
-library.
+The core of SpiceEV uses only the Python (>= 3.6) standard library. Install it as a package with:
+
+.. code:: bash
+
+	pip install -e .
+
+Optional dependencies can be installed as extras:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Extra
+     - Packages
+     - Needed for
+   * - plot
+     - matplotlib
+     - plots (e.g. `--visual`)
+   * - oemof
+     - oemof.solph, pandas
+     - charging strategy :ref:`oemof_solph <oemof_solph>`
+   * - all
+     - all of the above
+     -
+
+.. code:: bash
+
+	pip install -e .[all]       # all optional packages
+	pip install -e .[oemof]     # only the packages for oemof_solph
+
+.. _solver_installation:
+
+The strategy :ref:`oemof_solph <oemof_solph>` also needs an LP solver that is not installed by pip. The default is
+`CBC <https://github.com/coin-or/Cbc>`_; its executable `cbc` must be on the `PATH`. Another solver supported by
+Pyomo can be set with the strategy option `SOLVER` (see :ref:`strategy options of oemof_solph <oemof_strategy_options>`).
+
+Testing needs pytest (and flake8, darglint for linting), the documentation needs sphinx
+(`pip install -r doc/requirements.txt`).
 
 First steps
 ===========
