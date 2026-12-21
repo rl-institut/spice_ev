@@ -38,7 +38,7 @@ def get_two_gc_scenario(n_days=1, soc=0.9, desired_soc=0.5):
     # signal prices favor GC_B, cost file favors GC_A (MV commodity charge is lower)
     def t(hour):
         return f"2020-01-01T{hour:02d}:00:00+01:00"
-    gcs = {"GC_A": ("MV", 1.0), "GC_B": ("LV", 0.01)}
+    gcs = {"GC_A": ("MV", 30), "GC_B": ("LV", 20)}
     return {
         "scenario": {"start_time": t(0), "interval": 15, "n_intervals": 96 * n_days},
         "components": {
@@ -88,7 +88,7 @@ def get_battery_scenario(base_load=20, peak_load=60, soc=0):
         "scenario": {"start_time": t(0), "interval": 15, "n_intervals": 96},
         "components": {
             "grid_connectors": {"GC1": {
-                "max_power": 200, "voltage_level": "MV", "cost": {"type": "fixed", "value": 0.3}}},
+                "max_power": 200, "voltage_level": "MV", "cost": {"type": "fixed", "value": 30}}},
             "batteries": {"BAT1": {
                 "parent": "GC1", "capacity": 100, "soc": soc, "efficiency": 0.95,
                 "charging_curve": [[0, 50], [1, 50]]}},
@@ -169,7 +169,7 @@ def get_vehicle_scenario():
         "scenario": {"start_time": t(0), "interval": 15, "n_intervals": 96},
         "components": {
             "grid_connectors": {"GC1": {
-                "max_power": 200, "voltage_level": "MV", "cost": {"type": "fixed", "value": 0.3}}},
+                "max_power": 200, "voltage_level": "MV", "cost": {"type": "fixed", "value": 30}}},
             "charging_stations": {"CS1": {"max_power": 50, "min_power": 0, "parent": "GC1"}},
             "vehicle_types": {"bus": {
                 "name": "bus", "capacity": 100, "mileage": 100,
@@ -806,7 +806,7 @@ class TestOemofSolphV2G:
             "components": {
                 "grid_connectors": {"GC1": {
                     "max_power": 200, "voltage_level": "MV",
-                    "cost": {"type": "fixed", "value": 0.3}}},
+                    "cost": {"type": "fixed", "value": 30}}},
                 "charging_stations": {"CS1": {"max_power": 50, "min_power": 0, "parent": "GC1"}},
                 "vehicle_types": {"bus": {
                     "name": "bus", "capacity": 100, "mileage": 100,
@@ -858,7 +858,7 @@ def get_plan_scenario(gc_power=100, cs_power=200, storage_soc=0.5, n_vehicles=1,
         "components": {
             "grid_connectors": {"GC1": {
                 "max_power": gc_power, "voltage_level": "MV",
-                "cost": {"type": "fixed", "value": 0.3}}},
+                "cost": {"type": "fixed", "value": 30}}},
             "charging_stations": {f"CS{i}": {"max_power": cs_power, "min_power": 0,
                                              "parent": "GC1"} for i in range(n_vehicles)},
             "vehicle_types": {"bus": {
