@@ -41,7 +41,7 @@ Generate scenarios as JSON files for vehicle charging modelling.
 +----------------------------------------+------------------+-------------------------------------+---------------------------------------------------------------------------------------------------------------------------+---------------------------------------------+-------------------------------------------------------------------------+
 | --pv-power                             |                  | pv_power                            | Set nominal power for local photovoltaic power plant in kWp                                                               | 0                                           |--pv-power 100                                                           |
 +----------------------------------------+------------------+-------------------------------------+---------------------------------------------------------------------------------------------------------------------------+---------------------------------------------+-------------------------------------------------------------------------+
-| --seed                                 |                  | seed                                | Set random seed                                                                                                           | None                                        |--seed 1                                                                 |
+| --seed                                 |                  | seed                                | Set random seed (simbev: a negative seed sets a fixed price of -seed in ct/kWh)                                           | None                                        |--seed 1                                                                 |
 +----------------------------------------+------------------+-------------------------------------+---------------------------------------------------------------------------------------------------------------------------+---------------------------------------------+-------------------------------------------------------------------------+
 | --verbose                              | -v               | verbose                             | Set verbosity level. 0: only errors and important warnings, 1: additional warnings and info                               | 0                                           |-v 1                                                                     |
 +----------------------------------------+------------------+-------------------------------------+---------------------------------------------------------------------------------------------------------------------------+---------------------------------------------+-------------------------------------------------------------------------+
@@ -252,7 +252,7 @@ SimBEV file names in `generate_from_simbev`).
     |                     |                            |                                                         |             |              |                     |              |                  |                     |                  |                 |
     |                     |                            | A value of 0.5 means only half the power is available.  |             |              |                     |              |                  |                     |                  |                 |
     +---------------------+----------------------------+---------------------------------------------------------+-------------+--------------+---------------------+--------------+------------------+---------------------+------------------+-----------------+
-    | PRICE_THRESHOLD     | 0.001                      | A price below this is considered cheap. Unit: EUR/kWh   | x           | x            | x                   |              |                  |                     | x                | x               |
+    | PRICE_THRESHOLD     | 0.1                        | A price below this is considered cheap. Unit: ct/kWh    | x           | x            | x                   |              |                  |                     | x                | x               |
     +---------------------+----------------------------+---------------------------------------------------------+-------------+--------------+---------------------+--------------+------------------+---------------------+------------------+-----------------+
     | HORIZON             | 24                         | number of hours to look ahead                           |             |              | x                   |              | x                |                     | x                |                 |
     +---------------------+----------------------------+---------------------------------------------------------+-------------+--------------+---------------------+--------------+------------------+---------------------+------------------+-----------------+
@@ -356,7 +356,7 @@ generate.py
 - Local generation (CSV): This file needs one column with the power generation in kW (can have more columns, but only
   one is relevant). The file is read line-by-line, with events starting at start_time and updating every interval
   (configurable).
-- Energy price (CSV): This file needs one column with the energy price in €/kWh (can have more columns, but only one is
+- Energy price (CSV): This file needs one column with the energy price in ct/kWh (can have more columns, but only one is
   relevant). The file is read line-by-line, with events starting at start_time and updating every interval
   (configurable).
 - Configuration (CFG): Refer to `generate_from_statistics.cfg` and `generate_from_simbev.cfg` in the`examples` folder.
@@ -503,7 +503,7 @@ IDs of the scenario (in SimBA: the names of the electrified stations).
     +----------------------------------------------+------------------------------------------------------------------------------+
     | time 	                                   | datetime of timestep, isoformat                                              |
     +----------------------------------------------+------------------------------------------------------------------------------+
-    | price [EUR/kWh] 	                           |  energy price                                                                |
+    | price [ct/kWh] 	                           |  energy price                                                                |
     +----------------------------------------------+------------------------------------------------------------------------------+
     | grid supply [kW]	                           | power drawn from grid                                                        |
     +----------------------------------------------+------------------------------------------------------------------------------+

@@ -18,7 +18,7 @@ def read_simulation_csv(csv_file):
     """
 
     timestamps_list = []
-    price_list = []  # [€/kWh]
+    price_list = []  # [ct/kWh]
     power_grid_supply_list = []  # [kW]
     power_fix_load_list = []  # [kW]
     power_generation_feed_in_list = []  # [kW]
@@ -32,7 +32,7 @@ def read_simulation_csv(csv_file):
 
             # find values for parameter
             timestamp = datetime.datetime.fromisoformat(row["time"])
-            price = float(row.get("price [EUR/kWh]", 0))
+            price = float(row.get("price [ct/kWh]", 0))
             power_grid_supply = float(row.get("grid supply [kW]", 0))
             power_fix_load = max(float(row.get("fixed load [kW]", 0)) +
                                  min(float(row.get("local generation [kW]", 0)), 0) +

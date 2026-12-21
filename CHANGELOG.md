@@ -17,7 +17,7 @@ Template:
 - [(#)]()
 ```
 
-## [unreleased]
+## [Unreleased]
 
 ### Added
 - new strategy oemof_solph: plans charging of the whole simulated period with a linear optimization (oemof.solph, solver set by `SOLVER`), depots only, one optimization per group of GCs coupled by vehicles, aborts if a vehicle would reach negative SoC
@@ -39,6 +39,9 @@ Template:
 - `costs.get_fee_type` and `costs.find_pv_feed_in_charge`: one implementation of the 100,000 kWh rule and the PV feed-in tiers
 - optional dependencies as extras in `setup.py` (`plot`, `oemof`, `all`), installation of optional packages and solver documented in README and getting started
 ### Changed
+- **Breaking:** all energy price series (price signals, `price_list`) are in ct/kWh
+- **Breaking:** balanced_market cost calculation no longer multiplies the price series by 100
+- cost calculation warns if a price series looks like €/kWh (not all zero, all values below 1)
 - distributed: sub-strategies only know the GCs of their station type (with their CS, batteries and PV); oemof_solph only as `strategy_deps` and only without opportunity stations; storage capacity optimized by a sub-strategy is taken over
 - stationary batteries with capacity 0 in the scenario are skipped with a warning
 - report: stationary batteries with capacity as simulated by the strategy (storage sizing): batteries sized to 0 kWh left out of timeseries and plots, battery cycles use the sized capacity

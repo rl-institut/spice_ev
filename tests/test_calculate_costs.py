@@ -1,6 +1,7 @@
 import datetime
 import json
 import pytest
+import warnings
 from pathlib import Path
 import subprocess
 from argparse import Namespace
@@ -66,13 +67,23 @@ class TestSimulationCosts:
         # charging signal: depends on schedule, should be all None
         assert not any(result["window_signal_list"])
 
+    def test_read_sim_csv_price_ct(self, tmp_path):
+        # price column written by SpiceEV is read as ct/kWh
+        csv_path = tmp_path / "timeseries.csv"
+        csv_path.write_text(
+            "timestep,time,price [ct/kWh],grid supply [kW]\n"
+            "0,2020-01-01T00:00:00,12.5,-3\n"
+            "1,2020-01-01T00:15:00,30,-3\n")
+        result = read_simulation_csv(str(csv_path))
+        assert result["price_list"] == [12.5, 30]
+
     def test_calculate_costs_basic(self):
         j = get_test_json()
         s = scenario.Scenario(j)
         s.run('greedy', {"cost_calculation": True})
         timeseries = s.GC1_timeseries
         timeseries_lists = [timeseries.get(k, [0]*s.n_intervals) for k in [
-                            "time", "grid supply [kW]", "price [EUR/kWh]",
+                            "time", "grid supply [kW]", "price [ct/kWh]",
                             "fixed load [kW]", "generation feed-in [kW]",
                             "V2G feed-in [kW]", "battery feed-in [kW]",
                             "window signal [-]"]]
@@ -122,7 +133,7 @@ class TestSimulationCosts:
             s.run("greedy", {"cost_calculation": True})
             timeseries = s.GC1_timeseries
             timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-                            "time", "grid supply [kW]", "price [EUR/kWh]",
+                            "time", "grid supply [kW]", "price [ct/kWh]",
                             "fixed load [kW]", "generation feed-in [kW]",
                             "V2G feed-in [kW]", "battery feed-in [kW]",
                             "window signal [-]"]]
@@ -143,7 +154,7 @@ class TestSimulationCosts:
         s.run('balanced', {"cost_calculation": True})
         timeseries = s.GC1_timeseries
         timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-                            "time", "grid supply [kW]", "price [EUR/kWh]",
+                            "time", "grid supply [kW]", "price [ct/kWh]",
                             "fixed load [kW]", "generation feed-in [kW]",
                             "V2G feed-in [kW]", "battery feed-in [kW]",
                             "window signal [-]"]]
@@ -170,7 +181,7 @@ class TestSimulationCosts:
         s.run('balanced_market', {"cost_calculation": True})
         timeseries = s.GC1_timeseries
         timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-                        "time", "grid supply [kW]", "price [EUR/kWh]",
+                        "time", "grid supply [kW]", "price [ct/kWh]",
                         "fixed load [kW]", "generation feed-in [kW]",
                         "V2G feed-in [kW]", "battery feed-in [kW]",
                         "window signal [-]"]]
@@ -181,11 +192,12 @@ class TestSimulationCosts:
         # check returned values
         result = cc.calculate_costs("balanced_market", "MV", s.interval, *timeseries_lists,
                                     str(price_sheet_path), grid_operator, None, None, pv)
-        assert result["total_costs_per_year"] == 396.29
-        assert result["commodity_costs_eur_per_year"] == 0.0
-        assert result["capacity_costs_eur"] == 75.88
+        # no charging at the highest price, so no flexible capacity costs
+        assert result["total_costs_per_year"] == 323.14
+        assert result["commodity_costs_eur_per_year"] == 14.41
+        assert result["capacity_costs_eur"] == 0
         assert result["power_procurement_costs_per_year"] == 160.88
-        assert result["levies_fees_and_taxes_per_year"] == 159.52
+        assert result["levies_fees_and_taxes_per_year"] == 147.84
         assert result["feed_in_remuneration_per_year"] == 0
 
     def test_calculate_costs_flex_window_A(self):
@@ -196,7 +208,7 @@ class TestSimulationCosts:
         s.run('flex_window', {"cost_calculation": True})
         timeseries = s.GC1_timeseries
         timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-            "time", "grid supply [kW]", "price [EUR/kWh]",
+            "time", "grid supply [kW]", "price [ct/kWh]",
             "fixed load [kW]", "generation feed-in [kW]",
             "V2G feed-in [kW]", "battery feed-in [kW]",
             "window signal [-]"]]
@@ -225,7 +237,7 @@ class TestSimulationCosts:
         })
         timeseries = s.GC1_timeseries
         timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-            "time", "grid supply [kW]", "price [EUR/kWh]",
+            "time", "grid supply [kW]", "price [ct/kWh]",
             "fixed load [kW]", "generation feed-in [kW]",
             "V2G feed-in [kW]", "battery feed-in [kW]",
             "window signal [-]"]]
@@ -253,7 +265,7 @@ class TestSimulationCosts:
         })
         timeseries = s.GC1_timeseries
         timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-            "time", "grid supply [kW]", "price [EUR/kWh]",
+            "time", "grid supply [kW]", "price [ct/kWh]",
             "fixed load [kW]", "generation feed-in [kW]",
             "V2G feed-in [kW]", "battery feed-in [kW]",
             "window signal [-]"]]
@@ -275,7 +287,7 @@ class TestSimulationCosts:
         s.run('balanced_market', {"cost_calculation": True})
         timeseries = s.GC1_timeseries
         timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-            "time", "grid supply [kW]", "price [EUR/kWh]",
+            "time", "grid supply [kW]", "price [ct/kWh]",
             "fixed load [kW]", "generation feed-in [kW]",
             "V2G feed-in [kW]", "battery feed-in [kW]",
             "window signal [-]"]]
@@ -316,7 +328,7 @@ class TestSimulationCosts:
         s.run('schedule', {"cost_calculation": True})
         timeseries = s.GC1_timeseries
         timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-            "time", "grid supply [kW]", "price [EUR/kWh]",
+            "time", "grid supply [kW]", "price [ct/kWh]",
             "fixed load [kW]", "generation feed-in [kW]",
             "V2G feed-in [kW]", "battery feed-in [kW]", "window signal [-]"]]
         price_sheet_path = TEST_REPO_PATH / 'test_data/input_test_cost_calculation/price_sheet.json'
@@ -349,7 +361,7 @@ class TestSimulationCosts:
             s.run("greedy", {"cost_calculation": True})
             timeseries = s.GC1_timeseries
             timeseries_lists = [timeseries.get(k, [0] * s.n_intervals) for k in [
-                            "time", "grid supply [kW]", "price [EUR/kWh]",
+                            "time", "grid supply [kW]", "price [ct/kWh]",
                             "fixed load [kW]", "generation feed-in [kW]",
                             "V2G feed-in [kW]", "battery feed-in [kW]",
                             "window signal [-]"]]
@@ -399,6 +411,22 @@ class TestSimulationCosts:
                 TEST_REPO_PATH / 'test_data/input_test_cost_calculation/price_sheet.json')
             assert result["commodity_costs_eur_per_year"] == 20323.2
             assert result["capacity_costs_eur"] == 7014
+
+    def test_balanced_market_price_list_ct(self):
+        # price series is given in ct/kWh and billed without conversion
+        result = cc.calculate_costs(
+            "balanced_market", "MV", datetime.timedelta(hours=1),
+            [None]*9,  # empty timestamps
+            [-1]*9,  # constant grid supply of 1 kW (negative: drawn from grid)
+            list(range(9)),  # prices 0..8 ct/kWh
+            [0] * 9,  # empty fixed loads
+            [0] * 9,  # empty feed-in from local generation
+            [0] * 9,  # empty feed-in from V2G
+            [0] * 9,  # empty feed-in from battery
+            None,  # no charging signal
+            TEST_REPO_PATH / 'test_data/input_test_cost_calculation/price_sheet.json')
+        # 36 ct in 9 h -> 0.36 € / (9 h / 8760 h)
+        assert result["commodity_costs_eur_per_year"] == 350.4
 
     def test_pv_nominal(self):
         price_sheet_path = TEST_REPO_PATH / 'test_data/input_test_cost_calculation/price_sheet.json'
@@ -576,6 +604,43 @@ class TestSimulationCosts:
         setup["cc_type"] = "fixed_w_plw"
         setup["price_list"] = None
         result = cc.calculate_costs(**setup)
+
+    def test_price_list_eur_warning(self):
+        # price series below 1 look like €/kWh instead of ct/kWh
+        setup = {
+            "cc_type": "variable_wo_plw",
+            "voltage_level": "MV",
+            "interval": datetime.timedelta(hours=1),
+            "timestamps_list": [None]*3,
+            "power_grid_supply_list": [-1]*3,
+            "price_list": {"procurement": [0.1, 0.2, -0.3], "commodity": [0.05, 0, 0.07]},
+            "power_fix_load_list": [0]*3,
+            "power_generation_feed_in_list": [0]*3,
+            "power_v2g_feed_in_list": [0]*3,
+            "power_battery_feed_in_list": [0]*3,
+            "window_signal_list": [0]*3,
+            "price_sheet_path":
+                TEST_REPO_PATH / 'test_data/input_test_cost_calculation/price_sheet.json'
+        }
+        msg = "price series looks like €/kWh, expected ct/kWh"
+        with pytest.warns(UserWarning, match=msg) as record:
+            cc.calculate_costs(**setup)
+        eur_warnings = [str(w.message) for w in record if msg in str(w.message)]
+        assert eur_warnings == ["procurement " + msg, "commodity " + msg]
+
+        # plain list (balanced_market)
+        setup["cc_type"] = "balanced_market"
+        setup["price_list"] = [0.1, 0.2, 0.3]
+        with pytest.warns(UserWarning, match=msg) as record:
+            cc.calculate_costs(**setup)
+        assert [str(w.message) for w in record if msg in str(w.message)] == ["energy " + msg]
+
+        # ct and all-zero series: no warning
+        setup["cc_type"] = "variable_wo_plw"
+        setup["price_list"] = {"procurement": [10, 0.5, -3], "commodity": [0, 0, 0]}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cc.calculate_costs(**setup)
 
 
 class TestPostSimulationCosts:

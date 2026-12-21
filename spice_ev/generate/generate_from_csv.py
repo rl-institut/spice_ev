@@ -281,7 +281,7 @@ def generate_from_csv(args):
                     "start_time": morning.isoformat(),
                     "cost": {
                         "type": "fixed",
-                        "value": round(0.15 + random.gauss(0, 0.05), 5)
+                        "value": round(15 + random.gauss(0, 5), 3)
                     }
                 }, {
                     # night (depending on month - 6): 5ct
@@ -290,7 +290,7 @@ def generate_from_csv(args):
                     "start_time": evening_by_month.isoformat(),
                     "cost": {
                         "type": "fixed",
-                        "value": round(0.05 + random.gauss(0, 0.03), 5)
+                        "value": round(5 + random.gauss(0, 3), 3)
                     }
                 }]
 

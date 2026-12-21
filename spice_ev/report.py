@@ -401,7 +401,7 @@ def aggregate_timeseries(scenario, gcID):
 
     The time series generated are:
 
-    * price [EUR/kWh]
+    * price [ct/kWh]
     * grid power [kW]
     * fixed load [kW]
     * local generation [kW]

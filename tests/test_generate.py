@@ -243,6 +243,36 @@ class TestGenerate(TestCaseBase):
         s = scenario.Scenario(j)
         assert s.components.vehicle_types["bev_mini"].charging_curve.max_power == 60
 
+    @pytest.mark.parametrize("mode", ["statistics", "csv", "simbev"])
+    def test_generate_random_prices_in_ct(self, tmp_path, mode):
+        # random price signals: about 15 ct/kWh during the day, about 5 ct/kWh at night
+        output_file = tmp_path / "generate.json"
+        current_arg_values = ARG_VALUES1.copy()
+        current_arg_values.update({"mode": mode, "output": output_file, "seed": 1, "days": 30})
+        if mode == "csv":
+            current_arg_values["input_file"] = (
+                TEST_REPO_PATH / "test_data/input_test_generate/generate_from_csv_template1.csv")
+        elif mode == "simbev":
+            current_arg_values.update({
+                "simbev": TEST_REPO_PATH / "../examples/example_simbev_run",
+                "region": None,
+                "vehicle_types": None,
+                "ignore_simbev_soc": False,
+            })
+        generate(Namespace(**current_arg_values))
+        with open(output_file) as f:
+            signals = json.load(f)["events"]["grid_operator_signals"]
+        day, night = [], []
+        for signal in signals:
+            if "cost" not in signal:
+                continue
+            # day signals start after 06:00 and before the earliest evening switch (16:00)
+            time = signal["start_time"][11:16]
+            (day if "06:00" < time < "16:00" else night).append(signal["cost"]["value"])
+        assert day and night
+        assert 10 < sum(day) / len(day) < 20
+        assert 2 < sum(night) / len(night) < 8
+
     def test_generate_update_namespace(self, tmp_path):
         # tests various more obscure options not covered by other tests
         with pytest.raises(SystemExit):

@@ -188,7 +188,7 @@
         "start_time": "2021-09-17T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.21441
+          "value": 8.865
         }
       },
       {
@@ -197,7 +197,7 @@
         "start_time": "2021-09-17T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.22247
+          "value": 9.348
         }
       },
       {
@@ -206,7 +206,7 @@
         "start_time": "2021-09-17T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.15332
+          "value": 15.332
         }
       },
       {
@@ -215,7 +215,7 @@
         "start_time": "2021-09-17T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.11177
+          "value": 2.706
         }
       },
       {
@@ -224,7 +224,7 @@
         "start_time": "2021-09-18T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.09539
+          "value": 1.723
         }
       },
       {
@@ -233,7 +233,7 @@
         "start_time": "2021-09-18T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.15157
+          "value": 5.094
         }
       },
       {
@@ -242,7 +242,7 @@
         "start_time": "2021-09-18T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.09889
+          "value": 9.889
         }
       },
       {
@@ -251,7 +251,7 @@
         "start_time": "2021-09-18T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.07816
+          "value": 0.69
         }
       },
       {
@@ -260,7 +260,7 @@
         "start_time": "2021-09-19T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.15997
+          "value": 5.598
         }
       },
       {
@@ -269,7 +269,7 @@
         "start_time": "2021-09-19T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.15667
+          "value": 5.4
         }
       },
       {
@@ -278,7 +278,7 @@
         "start_time": "2021-09-19T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.17732
+          "value": 17.732
         }
       },
       {
@@ -287,7 +287,7 @@
         "start_time": "2021-09-19T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.1043
+          "value": 2.258
         }
       },
       {
@@ -296,7 +296,7 @@
         "start_time": "2021-09-20T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.15025
+          "value": 5.015
         }
       },
       {
@@ -305,7 +305,7 @@
         "start_time": "2021-09-20T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.14676
+          "value": 4.806
         }
       },
       {
@@ -314,7 +314,7 @@
         "start_time": "2021-09-20T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.07471
+          "value": 7.471
         }
       },
       {
@@ -323,7 +323,7 @@
         "start_time": "2021-09-20T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.1769
+          "value": 6.614
         }
       },
       {
@@ -332,7 +332,7 @@
         "start_time": "2021-09-21T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.16604
+          "value": 5.962
         }
       },
       {
@@ -341,7 +341,7 @@
         "start_time": "2021-09-21T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.26946
+          "value": 12.167
         }
       },
       {
@@ -350,7 +350,7 @@
         "start_time": "2021-09-21T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.16015
+          "value": 16.015
         }
       },
       {
@@ -359,7 +359,7 @@
         "start_time": "2021-09-21T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.14276
+          "value": 4.566
         }
       },
       {
@@ -368,7 +368,7 @@
         "start_time": "2021-09-22T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.21164
+          "value": 8.698
         }
       },
       {
@@ -377,7 +377,7 @@
         "start_time": "2021-09-22T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.15994
+          "value": 5.596
         }
       },
       {
@@ -386,7 +386,7 @@
         "start_time": "2021-09-22T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.19545
+          "value": 19.545
         }
       },
       {
@@ -395,7 +395,7 @@
         "start_time": "2021-09-22T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.13172
+          "value": 3.903
         }
       },
       {
@@ -404,7 +404,7 @@
         "start_time": "2021-09-23T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.16091
+          "value": 5.655
         }
       },
       {
@@ -413,7 +413,7 @@
         "start_time": "2021-09-23T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.20121
+          "value": 8.073
         }
       },
       {
@@ -422,7 +422,7 @@
         "start_time": "2021-09-23T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.18481
+          "value": 18.481
         }
       },
       {
@@ -431,7 +431,7 @@
         "start_time": "2021-09-23T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.15642
+          "value": 5.385
         }
       },
       {
@@ -440,7 +440,7 @@
         "start_time": "2021-09-24T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.09588
+          "value": 1.753
         }
       },
       {
@@ -449,7 +449,7 @@
         "start_time": "2021-09-24T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.17226
+          "value": 6.336
         }
       },
       {
@@ -458,7 +458,7 @@
         "start_time": "2021-09-24T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.15384
+          "value": 15.384
         }
       },
       {
@@ -467,7 +467,7 @@
         "start_time": "2021-09-24T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.18602
+          "value": 7.161
         }
       },
       {
@@ -476,7 +476,7 @@
         "start_time": "2021-09-25T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.16081
+          "value": 5.649
         }
       },
       {
@@ -485,7 +485,7 @@
         "start_time": "2021-09-25T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.20441
+          "value": 8.265
         }
       },
       {
@@ -494,7 +494,7 @@
         "start_time": "2021-09-25T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.14742
+          "value": 14.742
         }
       },
       {
@@ -503,7 +503,7 @@
         "start_time": "2021-09-25T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.1601
+          "value": 5.606
         }
       },
       {
@@ -512,7 +512,7 @@
         "start_time": "2021-09-26T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.18334
+          "value": 7.0
         }
       },
       {
@@ -521,7 +521,7 @@
         "start_time": "2021-09-26T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.09566
+          "value": 1.739
         }
       },
       {
@@ -530,7 +530,7 @@
         "start_time": "2021-09-26T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.12992
+          "value": 12.992
         }
       },
       {
@@ -539,7 +539,7 @@
         "start_time": "2021-09-26T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.125
+          "value": 3.5
         }
       },
       {
@@ -548,7 +548,7 @@
         "start_time": "2021-09-27T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.24903
+          "value": 10.942
         }
       },
       {
@@ -557,7 +557,7 @@
         "start_time": "2021-09-27T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.14536
+          "value": 4.721
         }
       },
       {
@@ -566,7 +566,7 @@
         "start_time": "2021-09-27T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.18261
+          "value": 18.261
         }
       },
       {
@@ -575,7 +575,7 @@
         "start_time": "2021-09-27T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.18097
+          "value": 6.858
         }
       },
       {
@@ -584,7 +584,7 @@
         "start_time": "2021-09-28T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.13596
+          "value": 4.157
         }
       },
       {
@@ -593,7 +593,7 @@
         "start_time": "2021-09-28T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.07246
+          "value": 0.347
         }
       },
       {
@@ -602,7 +602,7 @@
         "start_time": "2021-09-28T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.19824
+          "value": 19.824
         }
       },
       {
@@ -611,7 +611,7 @@
         "start_time": "2021-09-28T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.12964
+          "value": 3.778
         }
       },
       {
@@ -620,7 +620,7 @@
         "start_time": "2021-09-29T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.1859
+          "value": 7.154
         }
       },
       {
@@ -629,7 +629,7 @@
         "start_time": "2021-09-29T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.08474
+          "value": 1.084
         }
       },
       {
@@ -638,7 +638,7 @@
         "start_time": "2021-09-29T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.1281
+          "value": 12.81
         }
       },
       {
@@ -647,7 +647,7 @@
         "start_time": "2021-09-29T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.21284
+          "value": 8.77
         }
       },
       {
@@ -656,7 +656,7 @@
         "start_time": "2021-09-30T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.22155
+          "value": 9.293
         }
       },
       {
@@ -665,7 +665,7 @@
         "start_time": "2021-09-30T06:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.08488
+          "value": 1.093
         }
       },
       {
@@ -674,7 +674,7 @@
         "start_time": "2021-09-30T12:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.08336
+          "value": 8.336
         }
       },
       {
@@ -683,7 +683,7 @@
         "start_time": "2021-09-30T18:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.14779
+          "value": 4.867
         }
       },
       {
@@ -692,7 +692,7 @@
         "start_time": "2021-10-01T00:00:00",
         "cost": {
           "type": "fixed",
-          "value": 0.18641
+          "value": 7.185
         }
       }
     ],
